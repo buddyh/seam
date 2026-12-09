@@ -17,9 +17,10 @@ optdepends=(
 )
 provides=('seam')
 conflicts=('seam')
+options=('!debug')
 install=seam-bin.install
 source=("https://github.com/buddyh/seam/releases/download/v${pkgver}/seam-v${pkgver}-x86_64-linux.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('a894c13a1c2d7e1f766bedd5337d8cb1062b1ff66ff584f8d54e1e1bc5a130ec')
 
 package() {
   cd "${srcdir}/seam-v${pkgver}-x86_64-linux"

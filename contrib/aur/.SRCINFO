@@ -1,0 +1,20 @@
+pkgbase = seam-bin
+	pkgdesc = Share a Mac's keyboard, mouse, clipboard, speakers, and microphone with Hyprland Linux
+	pkgver = 0.1.0
+	pkgrel = 1
+	url = https://github.com/buddyh/seam
+	install = seam-bin.install
+	arch = x86_64
+	license = GPL-3.0-or-later
+	depends = glibc
+	depends = libxkbcommon
+	optdepends = hyprland: Wayland compositor input target
+	optdepends = wl-clipboard: bidirectional clipboard sync
+	optdepends = libpulse: speakers and microphone audio routing (pactl, pacat, parec)
+	provides = seam
+	conflicts = seam
+	options = !debug
+	source = https://github.com/buddyh/seam/releases/download/v0.1.0/seam-v0.1.0-x86_64-linux.tar.gz
+	sha256sums = a894c13a1c2d7e1f766bedd5337d8cb1062b1ff66ff584f8d54e1e1bc5a130ec
+
+pkgname = seam-bin
