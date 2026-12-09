@@ -473,7 +473,8 @@ private struct AudioTab: View {
                 let peer = model.connectedPeerName ?? "the remote machine"
                 Section {
                     Toggle("Play audio from \(peer) on this Mac", isOn: featureBinding("speakers"))
-                    modePicker("Mode", audio.speakersMode) { model.setAudio(speakers: $0) }
+                    modePicker("Mode", selection: Binding(get: { audio.speakersMode },
+                                                          set: { model.setAudio(speakers: $0) }))
                     routingRow(audio.speakersRouted, activeText: "Playing on this Mac")
                 } header: {
                     Text("Speakers")
@@ -490,7 +491,8 @@ private struct AudioTab: View {
                 }
                 Section {
                     Toggle("Use this Mac’s mic on \(peer)", isOn: featureBinding("mic"))
-                    modePicker("Mode", audio.micMode) { model.setAudio(mic: $0) }
+                    modePicker("Mode", selection: Binding(get: { audio.micMode },
+                                                          set: { model.setAudio(mic: $0) }))
                     routingRow(audio.micRouted, activeText: "Sending to \(peer)")
                 } header: {
                     Text("Microphone")
@@ -542,8 +544,11 @@ private struct AudioTab: View {
                 set: { model.setFeature(key, enabled: $0) })
     }
 
-    private func modePicker(_ title: String, _ mode: AudioMode, _ set: @escaping @MainActor (AudioMode) -> Void) -> some View {
-        Picker(title, selection: Binding(get: { mode }, set: set)) {
+    // Takes a ready Binding rather than a `@MainActor (AudioMode) -> Void`
+    // setter: passing that function value as Binding's setter crashes the
+    // Swift 6.3 compiler in IRGen (GitHub's macos-latest runner).
+    private func modePicker(_ title: String, selection: Binding<AudioMode>) -> some View {
+        Picker(title, selection: selection) {
             Text("Manual").tag(AudioMode.manual)
             Text("Automatic (follow input)").tag(AudioMode.auto)
         }
