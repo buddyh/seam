@@ -96,6 +96,10 @@ impl MacBoard {
     /// One poll. `Some(item)` when there is a new shareable item. Runs in an
     /// autorelease pool because tokio threads have none.
     fn poll(&self) -> Option<Item> {
+        // Tests release their private pasteboards when done; a poll still
+        // running on the blocking pool must finish before that happens.
+        #[cfg(test)]
+        let _live = tests::POLL_GATE.read().unwrap_or_else(|e| e.into_inner());
         autoreleasepool(|_| {
             let pb = self.pasteboard();
             let mut count = pb.changeCount();
@@ -321,6 +325,12 @@ mod tests {
 
     static N: AtomicU32 = AtomicU32::new(0);
 
+    /// Held for reading by every poll. `Private::drop` takes it for writing,
+    /// so a pasteboard is never released under a poll that outlived its
+    /// test: aborting a `spawn_blocking` handle does not stop the poll, and
+    /// releasing the pasteboard under it crashed the macOS CI runner.
+    pub(super) static POLL_GATE: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
     /// A private pasteboard and a board on it. Released when dropped.
     struct Private {
         board: MacBoard,
@@ -365,6 +375,7 @@ mod tests {
 
     impl Drop for Private {
         fn drop(&mut self) {
+            let _gate = POLL_GATE.write().unwrap_or_else(|e| e.into_inner());
             // SAFETY: releaseGlobally takes no arguments and returns void.
             unsafe {
                 let _: () = objc2::msg_send![&*self.other, releaseGlobally];
