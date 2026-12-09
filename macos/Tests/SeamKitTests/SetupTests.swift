@@ -1,0 +1,234 @@
+import Foundation
+import Testing
+@testable import SeamKit
+
+/// Stands in for TCC: no test ever raises a real permission prompt.
+@MainActor
+private final class FakePermissions: PermissionProvider {
+    var accessibilityGranted = false
+    var microphone: MicPermission = .notDetermined
+    /// What the "prompt" answers.
+    var answer: MicPermission = .granted
+    var requests = 0
+    var openedAccessibility = 0
+    var openedMicrophone = 0
+
+    func requestMicrophone() async -> MicPermission {
+        requests += 1
+        microphone = answer
+        return answer
+    }
+
+    func openAccessibilitySettings() { openedAccessibility += 1 }
+    func openMicrophoneSettings() { openedMicrophone += 1 }
+}
+
+private struct Refused: LocalizedError {
+    var errorDescription: String? { "refused" }
+}
+
+@MainActor
+private final class FakeBackend: SetupBackend {
+    var edges: [(String, String)] = []
+    var mic: [Bool] = []
+    var restartRequired = true
+    var fail = false
+
+    func saveEdge(peer: String, edge: String) async throws -> Bool {
+        if fail { throw Refused() }
+        edges.append((peer, edge))
+        return restartRequired
+    }
+
+    func setMicFeature(_ enabled: Bool) async throws {
+        if fail { throw Refused() }
+        mic.append(enabled)
+    }
+}
+
+@MainActor
+private func rig() -> (SetupFlow, FakePermissions, FakeBackend) {
+    let perms = FakePermissions()
+    let backend = FakeBackend()
+    return (SetupFlow(permissions: perms, backend: backend), perms, backend)
+}
+
+@MainActor @Test func opensAtLaunchOnlyWithoutPeersOrMarker() {
+    #expect(SetupFlow.shouldOpenAtLaunch(peerCount: 0, onboarded: false))
+    #expect(!SetupFlow.shouldOpenAtLaunch(peerCount: 0, onboarded: true))
+    #expect(!SetupFlow.shouldOpenAtLaunch(peerCount: 1, onboarded: false))
+}
+
+@MainActor @Test func accessibilityGatesContinueUntilGranted() async {
+    let (flow, perms, _) = rig()
+    #expect(flow.step == .welcome && flow.canContinue && !flow.canSkip && !flow.canGoBack)
+    await flow.next()
+    #expect(flow.step == .accessibility)
+    #expect(!flow.canContinue && flow.canSkip)
+    await flow.next()  // refused: not granted
+    #expect(flow.step == .accessibility)
+
+    flow.openAccessibilitySettings()
+    #expect(perms.openedAccessibility == 1)
+    perms.accessibilityGranted = true  // the person flips the switch
+    flow.refreshPermissions()
+    #expect(flow.canContinue && !flow.canSkip)  // nothing left to skip
+    await flow.next()
+    #expect(flow.step == .microphone)
+    #expect(!flow.skipped.contains(.accessibility))
+}
+
+@MainActor @Test func pollingPicksUpTheGrantAndStopsWhenTheStepChanges() async {
+    let (flow, perms, _) = rig()
+    await flow.next()
+    let poller = Task { await flow.pollAccessibility(every: .milliseconds(10)) }
+    try? await Task.sleep(for: .milliseconds(50))
+    #expect(!flow.accessibility)
+    perms.accessibilityGranted = true
+    try? await Task.sleep(for: .milliseconds(50))
+    #expect(flow.accessibility)
+    await flow.next()
+    // Off the step, the loop ends by itself.
+    await poller.value
+    #expect(flow.step == .microphone)
+}
+
+@MainActor @Test func skippingAccessibilityIsRecorded() async {
+    let (flow, _, _) = rig()
+    await flow.next()
+    flow.skip()
+    #expect(flow.step == .microphone)
+    #expect(flow.skipped == [.accessibility])
+    flow.back()
+    #expect(flow.step == .accessibility)
+}
+
+@MainActor @Test func microphoneIsNeverRequestedUnlessWanted() async {
+    let (flow, perms, backend) = rig()
+    await flow.next(); flow.skip()
+    #expect(flow.step == .microphone)
+    #expect(!flow.wantsMic && flow.canContinue && !flow.canSkip)
+    await flow.requestMicrophone()  // not wanted: does nothing
+    await flow.next()
+    #expect(flow.step == .pairing)
+    #expect(perms.requests == 0 && perms.openedMicrophone == 0)
+    #expect(backend.mic.isEmpty)  // the feature is left alone
+}
+
+@MainActor @Test func wantedMicrophoneNeedsTheGrantThenTurnsTheFeatureOn() async {
+    let (flow, perms, backend) = rig()
+    await flow.next(); flow.skip()
+    flow.wantsMic = true
+    #expect(!flow.canContinue && flow.canSkip)
+    await flow.requestMicrophone()
+    #expect(perms.requests == 1)
+    #expect(flow.microphone == .granted && flow.canContinue && !flow.canSkip)
+    await flow.requestMicrophone()  // already granted: no second prompt
+    #expect(perms.requests == 1)
+    await flow.next()
+    #expect(backend.mic == [true])
+    #expect(flow.micEnabled && flow.step == .pairing)
+}
+
+@MainActor @Test func deniedMicrophoneOpensSettingsInsteadOfPrompting() async {
+    let (flow, perms, backend) = rig()
+    perms.microphone = .denied
+    flow.refreshPermissions()
+    await flow.next(); flow.skip()
+    flow.wantsMic = true
+    await flow.requestMicrophone()
+    #expect(perms.requests == 0 && perms.openedMicrophone == 1)
+    #expect(!flow.canContinue)
+    flow.skip()
+    #expect(flow.step == .pairing && flow.skipped.contains(.microphone))
+    #expect(backend.mic.isEmpty)
+}
+
+@MainActor @Test func micFeatureFailureStaysOnTheStep() async {
+    let (flow, perms, backend) = rig()
+    perms.microphone = .granted
+    flow.refreshPermissions()
+    await flow.next(); flow.skip()
+    flow.wantsMic = true
+    backend.fail = true
+    await flow.next()
+    #expect(flow.step == .microphone && flow.error == "refused" && !flow.micEnabled)
+}
+
+/// Runs a flow up to the pairing step.
+@MainActor
+private func atPairing() async -> (SetupFlow, FakePermissions, FakeBackend) {
+    let r = rig()
+    await r.0.next(); r.0.skip(); await r.0.next()
+    #expect(r.0.step == .pairing)
+    return r
+}
+
+@MainActor @Test func pairingNeedsAPeerThenTheEdgeIsSaved() async {
+    let (flow, _, backend) = await atPairing()
+    #expect(!flow.canContinue && flow.canSkip)
+    flow.setPeers([PeerInfo(name: "linux-box", addr: "192.0.2.10:7461", edge: "right")])
+    // A peer that came in from the status counts the same as one paired here.
+    flow.paired(name: "linux-box")
+    #expect(flow.edgeTarget == "linux-box" && flow.canContinue && !flow.canSkip)
+    await flow.next()
+    #expect(flow.step == .edge)
+    #expect(flow.edge == "right")  // starts at the stored edge
+    flow.edge = "left"
+    // A status update (latency, a reconnect) does not undo the choice.
+    flow.setPeers([PeerInfo(name: "linux-box", addr: "192.0.2.10:7461", edge: "right", connected: true)])
+    #expect(flow.edge == "left")
+    await flow.next()
+    #expect(backend.edges.map { "\($0.0)=\($0.1)" } == ["linux-box=left"])
+    #expect(flow.step == .done && flow.savedEdge == "left" && flow.restartRequired)
+    #expect(!flow.canGoBack && !flow.canSkip)
+}
+
+@MainActor @Test func aPeerPairedBeforeItsStatusArrivesStillSeedsTheEdge() async {
+    let (flow, _, _) = await atPairing()
+    flow.paired(name: "mini")  // the `done` event can beat the status event
+    #expect(flow.edge == "right")
+    flow.setPeers([PeerInfo(name: "mini", addr: "192.0.2.3:7461", edge: "left")])
+    #expect(flow.edge == "left")
+}
+
+@MainActor @Test func edgeSaveFailureStaysOnTheStep() async {
+    let (flow, _, backend) = await atPairing()
+    flow.paired(name: "linux-box")
+    await flow.next()
+    backend.fail = true
+    await flow.next()
+    #expect(flow.step == .edge && flow.error == "refused" && flow.savedEdge == nil)
+}
+
+@MainActor @Test func skippingPairingWithNoPeerGoesToDone() async {
+    let (flow, _, backend) = await atPairing()
+    flow.skip()
+    #expect(flow.step == .done && flow.skipped.contains(.pairing))
+    #expect(flow.edgeTarget == nil && backend.edges.isEmpty)
+}
+
+@MainActor @Test func aRerunUsesTheExistingPeerForTheEdge() async {
+    let (flow, _, backend) = await atPairing()
+    // A peer without an address (one that dials this Mac) has no edge here.
+    flow.setPeers([PeerInfo(name: "listener"), PeerInfo(name: "linux-box", addr: "192.0.2.2:7461", edge: "left")])
+    #expect(flow.edgeTarget == "linux-box" && flow.edge == "left" && flow.canContinue)
+    #expect(!flow.canSkip)  // Continue already goes on to the edge
+    await flow.next()
+    #expect(flow.step == .edge)
+    backend.restartRequired = false
+    await flow.next()
+    #expect(backend.edges.map { "\($0.0)=\($0.1)" } == ["linux-box=left"])
+    #expect(flow.step == .done && !flow.restartRequired)
+}
+
+@MainActor @Test func restartGoesBackToWelcomeAndClearsTheRun() async {
+    let (flow, perms, _) = await atPairing()
+    flow.paired(name: "linux-box")
+    await flow.next(); await flow.next()
+    #expect(flow.step == .done)
+    perms.accessibilityGranted = true
+    flow.restart()
+    #expect(flow.step == .welcome && flow.pairedPeer == nil && flow.savedEdge == nil)
+    #expect(flow.skipped.isEmpty && flow.accessibility)
+}

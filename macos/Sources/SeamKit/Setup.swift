@@ -1,0 +1,264 @@
+import Foundation
+import Observation
+
+/// Microphone permission, as the setup flow needs it.
+public enum MicPermission: Sendable, Equatable {
+    case notDetermined, granted, denied, restricted
+}
+
+/// Reads and requests the macOS permissions the setup flow asks for. The app
+/// passes the real one; tests pass a fake, so they never raise a TCC prompt.
+@MainActor
+public protocol PermissionProvider: AnyObject {
+    /// Accessibility, as `AXIsProcessTrusted` reports it. Never prompts.
+    var accessibilityGranted: Bool { get }
+    /// The current microphone status. Never prompts.
+    var microphone: MicPermission { get }
+    /// Shows the system microphone prompt (only when not yet determined).
+    func requestMicrophone() async -> MicPermission
+    func openAccessibilitySettings()
+    func openMicrophoneSettings()
+}
+
+/// The daemon commands the setup flow needs. The app sends them over the
+/// control API; tests record them.
+@MainActor
+public protocol SetupBackend: AnyObject {
+    /// `peer_update` with only an edge. Returns `restart_required`.
+    func saveEdge(peer: String, edge: String) async throws -> Bool
+    /// `set_feature mic`.
+    func setMicFeature(_ enabled: Bool) async throws
+}
+
+public enum SetupStep: Int, CaseIterable, Sendable, Comparable {
+    case welcome, accessibility, microphone, pairing, edge, done
+
+    public static func < (a: SetupStep, b: SetupStep) -> Bool { a.rawValue < b.rawValue }
+
+    public var title: String {
+        switch self {
+        case .welcome: "Welcome"
+        case .accessibility: "Accessibility"
+        case .microphone: "Microphone"
+        case .pairing: "Pair"
+        case .edge: "Edge"
+        case .done: "Done"
+        }
+    }
+}
+
+/// The first-run setup: welcome, Accessibility, Microphone, pairing, screen
+/// edge, done. It holds only the step logic; the window draws it and drives
+/// pairing through `PairController`.
+///
+/// - Accessibility: Continue needs the grant; until then Skip moves on
+///   without it.
+/// - Microphone: asked only when the person wants the mic feature. Continue
+///   then needs the grant and turns the feature on; Skip, or not wanting it,
+///   leaves the feature alone and never prompts.
+/// - Pairing: Continue needs a paired machine, from this run or from before.
+///   Without one, Skip goes straight to Done.
+/// - Edge: saved with `peer_update` on Continue.
+///
+/// Skip is offered only where it differs from Continue.
+@MainActor @Observable
+public final class SetupFlow {
+    public private(set) var step: SetupStep = .welcome
+    public private(set) var accessibility: Bool
+    public private(set) var microphone: MicPermission
+    /// Whether the person wants to send this Mac's microphone.
+    public var wantsMic = false
+    /// The machine paired during this run.
+    public private(set) var pairedPeer: String?
+    /// Dialable peers already in the config, from the daemon's status.
+    public private(set) var knownPeers: [PeerInfo] = []
+    /// The edge the person picks on the edge step.
+    public var edge = "right"
+    /// Set once the edge was saved, with what was saved.
+    public private(set) var savedEdge: String?
+    /// The daemon must restart for the saved edge to apply.
+    public private(set) var restartRequired = false
+    public private(set) var micEnabled = false
+    public private(set) var skipped: Set<SetupStep> = []
+    public private(set) var error: String?
+    public private(set) var busy = false
+
+    @ObservationIgnored private var edgeSeededFor: String?
+    @ObservationIgnored private let permissions: PermissionProvider
+    @ObservationIgnored private let backend: SetupBackend
+
+    public init(permissions: PermissionProvider, backend: SetupBackend) {
+        self.permissions = permissions
+        self.backend = backend
+        accessibility = permissions.accessibilityGranted
+        microphone = permissions.microphone
+    }
+
+    /// Whether the window should open by itself at launch: nothing is paired
+    /// yet and setup was never finished or closed.
+    public static func shouldOpenAtLaunch(peerCount: Int, onboarded: Bool) -> Bool {
+        peerCount == 0 && !onboarded
+    }
+
+    /// The peer whose edge the edge step sets: the one paired now, else the
+    /// first dialable one from before.
+    public var edgeTarget: String? {
+        pairedPeer ?? knownPeers.first(where: { $0.addr != nil })?.name
+    }
+
+    /// The steps this run shows, for the progress row.
+    public var steps: [SetupStep] { SetupStep.allCases }
+
+    // MARK: inputs
+
+    public func refreshPermissions() {
+        accessibility = permissions.accessibilityGranted
+        microphone = permissions.microphone
+    }
+
+    /// Polls Accessibility once a second while the flow is on that step, so
+    /// the grant shows up as soon as the person flips the switch.
+    public func pollAccessibility(every interval: Duration = .seconds(1)) async {
+        while !Task.isCancelled && step == .accessibility {
+            refreshPermissions()
+            try? await Task.sleep(for: interval)
+        }
+    }
+
+    public func setPeers(_ peers: [PeerInfo]) {
+        knownPeers = peers
+        seedEdge()
+    }
+
+    /// A pairing in this window finished.
+    public func paired(name: String) {
+        pairedPeer = name
+        skipped.remove(.pairing)
+        seedEdge()
+    }
+
+    /// Starts the edge picker at the target's stored edge, once per target,
+    /// so a later status update never undoes the person's choice.
+    private func seedEdge() {
+        guard let target = edgeTarget, target != edgeSeededFor,
+              let peer = knownPeers.first(where: { $0.name == target }) else { return }
+        edgeSeededFor = target
+        if let e = peer.edge { edge = e }
+    }
+
+    // MARK: navigation
+
+    public var canContinue: Bool {
+        guard !busy else { return false }
+        switch step {
+        case .welcome, .done: return true
+        case .accessibility: return accessibility
+        case .microphone: return !wantsMic || microphone == .granted
+        case .pairing: return edgeTarget != nil
+        case .edge: return edgeTarget != nil
+        }
+    }
+
+    public var canSkip: Bool {
+        guard !busy else { return false }
+        switch step {
+        case .accessibility: return !accessibility
+        case .microphone: return wantsMic && microphone != .granted
+        case .pairing: return edgeTarget == nil
+        default: return false
+        }
+    }
+
+    public var canGoBack: Bool { step != .welcome && step != .done && !busy }
+
+    public func next() async {
+        guard canContinue else { return }
+        error = nil
+        switch step {
+        case .welcome:
+            step = .accessibility
+        case .accessibility:
+            skipped.remove(.accessibility)
+            step = .microphone
+        case .microphone:
+            skipped.remove(.microphone)
+            if wantsMic && microphone == .granted && !micEnabled {
+                guard await run({ try await self.backend.setMicFeature(true) }) else { return }
+                micEnabled = true
+            }
+            step = .pairing
+        case .pairing:
+            step = .edge
+        case .edge:
+            guard let target = edgeTarget else { return }
+            let chosen = edge
+            var restart = false
+            guard await run({ restart = try await self.backend.saveEdge(peer: target, edge: chosen) }) else { return }
+            savedEdge = chosen
+            restartRequired = restartRequired || restart
+            step = .done
+        case .done:
+            break
+        }
+    }
+
+    public func skip() {
+        guard canSkip else { return }
+        error = nil
+        skipped.insert(step)
+        switch step {
+        case .accessibility: step = .microphone
+        case .microphone: step = .pairing
+        case .pairing: step = .done
+        default: break
+        }
+    }
+
+    public func back() {
+        guard canGoBack, let prev = SetupStep(rawValue: step.rawValue - 1) else { return }
+        error = nil
+        step = prev
+    }
+
+    /// Back to the start, for "Set Up Seam..." after a finished run.
+    public func restart() {
+        step = .welcome
+        pairedPeer = nil
+        edgeSeededFor = nil
+        savedEdge = nil
+        restartRequired = false
+        skipped = []
+        error = nil
+        refreshPermissions()
+    }
+
+    // MARK: microphone
+
+    /// Asks for the microphone only when the person wants the feature and
+    /// macOS has not asked yet. Otherwise it opens System Settings.
+    public func requestMicrophone() async {
+        guard wantsMic else { return }
+        switch microphone {
+        case .notDetermined:
+            microphone = await permissions.requestMicrophone()
+        case .denied, .restricted:
+            permissions.openMicrophoneSettings()
+        case .granted:
+            break
+        }
+    }
+
+    public func openAccessibilitySettings() { permissions.openAccessibilitySettings() }
+
+    private func run(_ work: @escaping () async throws -> Void) async -> Bool {
+        busy = true
+        defer { busy = false }
+        do {
+            try await work()
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+}

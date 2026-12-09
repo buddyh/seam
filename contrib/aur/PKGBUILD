@@ -1,0 +1,32 @@
+# Maintainer: buddyh <https://github.com/buddyh>
+# Before publishing to AUR:
+#   1. Replace sha256sums with the seam-v${pkgver}-x86_64-linux.tar.gz hash from SHA256SUMS.
+#   2. Regenerate .SRCINFO with `makepkg --printsrcinfo > .SRCINFO`.
+pkgname=seam-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Share a Mac's keyboard, mouse, clipboard, speakers, and microphone with Hyprland Linux"
+arch=('x86_64')
+url="https://github.com/buddyh/seam"
+license=('GPL-3.0-or-later')
+depends=('glibc' 'libxkbcommon')
+optdepends=(
+  'hyprland: Wayland compositor input target'
+  'wl-clipboard: bidirectional clipboard sync'
+  'libpulse: speakers and microphone audio routing (pactl, pacat, parec)'
+)
+provides=('seam')
+conflicts=('seam')
+install=seam-bin.install
+source=("https://github.com/buddyh/seam/releases/download/v${pkgver}/seam-v${pkgver}-x86_64-linux.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+  cd "${srcdir}/seam-v${pkgver}-x86_64-linux"
+  install -Dm755 target/release/seam "${pkgdir}/usr/bin/seam"
+  sed 's|%h/.local/bin/seam|/usr/bin/seam|g' contrib/seam.service \
+    | install -Dm644 /dev/stdin "${pkgdir}/usr/lib/systemd/user/seam.service"
+  install -Dm644 contrib/hyprland-release.md "${pkgdir}/usr/share/doc/${pkgname}/hyprland-release.md"
+  install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

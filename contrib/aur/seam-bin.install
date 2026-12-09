@@ -1,0 +1,19 @@
+post_install() {
+  cat <<'EOF'
+==> seam-bin installed.
+    Initialize your identity and start the user service:
+      seam init
+      systemctl --user enable --now seam
+    To open a pairing window for your Mac:
+      seam pair --accept
+    See /usr/share/doc/seam-bin/hyprland-release.md for the emergency release keybind.
+EOF
+}
+
+post_upgrade() {
+  cat <<'EOF'
+==> seam-bin upgraded.
+    Restart the running user service if active:
+      systemctl --user try-restart seam
+EOF
+}

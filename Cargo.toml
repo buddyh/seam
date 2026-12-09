@@ -1,0 +1,57 @@
+[package]
+name = "seam"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Share a Mac's keyboard, mouse, clipboard, speakers, and microphone with a Hyprland Linux machine"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/buddyh/seam"
+homepage = "https://github.com/buddyh/seam"
+readme = "README.md"
+keywords = ["kvm", "wayland", "hyprland", "macos", "quic"]
+categories = ["command-line-utilities", "network-programming", "os::macos-apis", "os::unix-apis"]
+publish = false
+
+[dependencies]
+anyhow = "1.0.105"
+base64 = "0.23.1"
+bytes = "1.12.2"
+clap = { version = "4.6.10", features = ["derive"] }
+dirs = "7.0.0"
+hex = "0.4.3"
+libc = "0.2"
+postcard = { version = "1.2.0", default-features = false, features = ["alloc"] }
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring", "log"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "ring", "pem"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "logging"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.3"
+tokio = { version = "1.54.1", features = ["full"] }
+toml = "1.2.3"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10.1"
+core-graphics = "0.25.0"
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSPasteboard", "NSWorkspace", "NSRunningApplication", "libc", "NSBitmapImageRep", "NSImageRep"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSArray", "NSNotification", "NSDistributedNotificationCenter", "NSData", "NSDictionary"] }
+cpal = "0.18.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = "0.31.15"
+wayland-protocols-misc = { version = "0.3.12", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
+xkbcommon = "0.9.0"
+
+[dev-dependencies]
+tempfile = "3"
+
+# Runs on the real main thread (no libtest), because distributed notifications
+# are delivered only to the main thread's run loop.
+[[test]]
+name = "lifecycle_main_loop"
+path = "tests/lifecycle_main_loop.rs"
+harness = false

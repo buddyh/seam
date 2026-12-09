@@ -1,0 +1,12 @@
+[Unit]
+Description=seam: share keyboard, mouse, clipboard, and audio with a paired machine
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/seam run
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

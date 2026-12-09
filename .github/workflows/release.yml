@@ -1,0 +1,151 @@
+# Build release artifacts for a v* tag and attach them to a draft GitHub
+# release:
+#
+#   seam-<tag>-x86_64-linux.tar.gz        the Linux daemon plus contrib/, laid
+#                                          out so contrib/install-linux.sh
+#                                          --skip-build works from it
+#   Seam-<tag>-macos-arm64-unsigned.zip    Seam.app, signed ad hoc (no
+#                                          Developer ID, not notarized)
+#   SHA256SUMS
+#
+# The release stays a draft. A Developer ID signed app can be added from a
+# Mac with scripts/release-local.sh before publishing; signing secrets are
+# not stored in CI.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: "1.95.0"
+
+jobs:
+  verify-tag:
+    name: Verify tag matches Cargo.toml
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check tag version against Cargo.toml
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          tag_version="${TAG#v}"
+          cargo_version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          if [[ -z "$cargo_version" ]]; then
+            echo "error: could not read version from Cargo.toml" >&2
+            exit 1
+          fi
+          if [[ "$tag_version" != "$cargo_version" ]]; then
+            echo "error: git tag $TAG (version $tag_version) does not match Cargo.toml version $cargo_version" >&2
+            exit 1
+          fi
+          echo "verified tag $TAG matches Cargo.toml version $cargo_version"
+
+  ci:
+    name: CI
+    needs: verify-tag
+    uses: ./.github/workflows/ci.yml
+
+  linux:
+    name: Linux x86_64
+    needs: ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-dev pkg-config
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          name="seam-$TAG-x86_64-linux"
+          mkdir -p "dist/$name/target/release" "dist/$name/contrib"
+          install -m 0755 target/release/seam "dist/$name/target/release/seam"
+          cp contrib/install-linux.sh contrib/seam.service contrib/hyprland-release.md "dist/$name/contrib/"
+          cp LICENSE README.md CHANGELOG.md "dist/$name/"
+          tar -C dist -czf "$name.tar.gz" "$name"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-x86_64
+          path: seam-*-x86_64-linux.tar.gz
+          if-no-files-found: error
+
+  macos:
+    name: macOS app
+    needs: ci
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Build Seam.app (ad-hoc signature)
+        env:
+          SIGN_IDENTITY: "-"
+        run: macos/build.sh
+      - name: Package
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          arch="$(uname -m)"
+          ditto -c -k --sequesterRsrc --keepParent macos/build/Seam.app "Seam-$TAG-macos-$arch-unsigned.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-app
+          path: Seam-*-macos-*-unsigned.zip
+          if-no-files-found: error
+
+  release:
+    name: Draft release
+    needs: [linux, macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+      - name: Release notes from CHANGELOG.md
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          # The section under "## [<version>]", up to the next "## " heading.
+          awk -v v="${TAG#v}" '
+            index($0, "## [" v "]") == 1 { on = 1; next }
+            on && /^## / { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "See CHANGELOG.md." > notes.md
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft --verify-tag \
+            --title "seam $TAG" \
+            --notes-file notes.md
