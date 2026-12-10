@@ -66,10 +66,7 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: cargo test
-        # One test at a time: the pasteboard and image tests drive AppKit, and
-        # running them in parallel on the hosted runner intermittently ended
-        # the test binary with SIGSEGV or an uncaught Objective-C exception.
-        run: cargo test --locked -- --test-threads=1
+        run: cargo test --locked
       - name: swift test
         working-directory: macos
         timeout-minutes: 10
