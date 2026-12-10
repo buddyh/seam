@@ -13,6 +13,12 @@
 //! wins (see the module docs of `clipboard`). TIFF is converted to PNG with
 //! `NSBitmapImageRep`. A write of an image sets `public.png` only.
 //!
+//! `NSPasteboard` is not thread safe: `pasteboardWithName` and
+//! `generalPasteboard` return one shared object per name, and two threads
+//! calling `types` on it at once race on its type cache and crash in
+//! `-[NSPasteboard _updateTypeCacheIfNeeded]`. Polls run on the blocking pool,
+//! so every pasteboard access in this module holds `PASTEBOARD`.
+//!
 //! `SEAM_PASTEBOARD=<name>` selects a private named pasteboard instead of the
 //! general one. Tests and live trials use it so the real clipboard is never
 //! touched.
@@ -25,6 +31,7 @@ use objc2_app_kit::{
     NSPasteboardTypeString, NSPasteboardTypeTIFF,
 };
 use objc2_foundation::{NSData, NSDictionary, NSString};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::Duration;
 
@@ -50,6 +57,17 @@ const SECRET_TYPES: &[&str] = &[
 /// The `changeCount` this process last handled, kept across reconnects so a
 /// reconnect sends only what changed in between.
 static HANDLED: AtomicIsize = AtomicIsize::new(UNSET);
+
+/// Serializes every use of an `NSPasteboard` in this process (see the module
+/// docs). Held per access, never across a sleep.
+static PASTEBOARD: Mutex<()> = Mutex::new(());
+
+/// Runs `f` holding `PASTEBOARD`, in an autorelease pool because tokio
+/// threads have none.
+fn locked<R>(f: impl FnOnce() -> R) -> R {
+    let _guard = PASTEBOARD.lock().unwrap_or_else(|e| e.into_inner());
+    autoreleasepool(|_| f())
+}
 
 pub struct MacBoard {
     name: Option<String>,
@@ -93,44 +111,50 @@ impl MacBoard {
         }
     }
 
-    /// One poll. `Some(item)` when there is a new shareable item. Runs in an
-    /// autorelease pool because tokio threads have none.
+    /// One poll. `Some(item)` when there is a new shareable item. Each
+    /// pasteboard access holds `PASTEBOARD`; the settle sleeps do not.
     fn poll(&self) -> Option<Item> {
         // Tests release their private pasteboards when done; a poll still
         // running on the blocking pool must finish before that happens.
         #[cfg(test)]
         let _live = tests::POLL_GATE.read().unwrap_or_else(|e| e.into_inner());
-        autoreleasepool(|_| {
+        let (pb, mut count) = locked(|| {
             let pb = self.pasteboard();
-            let mut count = pb.changeCount();
-            let prev = self.handled.load(Ordering::SeqCst);
-            if prev == UNSET {
-                self.handled.store(count, Ordering::SeqCst); // first connection: baseline
-                return None;
-            }
-            if prev == count {
-                return None;
-            }
-            // Settle, then read, then check the count did not move under the
-            // read. If it did, start over, so the item and the count we record
-            // match and a marker written after the text is seen.
-            for _ in 0..4 {
-                std::thread::sleep(self.settle);
+            let count = pb.changeCount();
+            (pb, count)
+        });
+        let prev = self.handled.load(Ordering::SeqCst);
+        if prev == UNSET {
+            self.handled.store(count, Ordering::SeqCst); // first connection: baseline
+            return None;
+        }
+        if prev == count {
+            return None;
+        }
+        // Settle, then read, then check the count did not move under the
+        // read. If it did, start over, so the item and the count we record
+        // match and a marker written after the text is seen.
+        for _ in 0..4 {
+            std::thread::sleep(self.settle);
+            let (settled, read) = locked(|| {
                 let settled = pb.changeCount();
                 if settled != count {
-                    count = settled;
-                    continue;
+                    return (settled, None);
                 }
                 let item = read_shareable(&pb);
-                let after = pb.changeCount();
-                if after == count {
-                    self.handled.store(count, Ordering::SeqCst);
-                    return item;
-                }
-                count = after;
+                (settled, Some((item, pb.changeCount())))
+            });
+            let Some((item, after)) = read else {
+                count = settled;
+                continue;
+            };
+            if after == count {
+                self.handled.store(count, Ordering::SeqCst);
+                return item;
             }
-            None // still changing; the next poll tries again
-        })
+            count = after;
+        }
+        None // still changing; the next poll tries again
     }
 }
 
@@ -169,7 +193,7 @@ fn pick_type<S: AsRef<str>>(types: &[S]) -> Pick {
 }
 
 /// The shareable item on `pb`, unless a password manager marked it or it is
-/// empty or too large.
+/// empty or too large. The caller holds `PASTEBOARD`.
 fn read_shareable(pb: &NSPasteboard) -> Option<Item> {
     // SAFETY: reads on a live pasteboard.
     unsafe {
@@ -257,7 +281,7 @@ impl Board for MacBoard {
         {
             self.ready = Some(found);
         }
-        autoreleasepool(|_| {
+        locked(|| {
             let pb = self.pasteboard();
             put(&pb, item)?;
             // Record the count after the write, so the write is ours.
@@ -267,7 +291,8 @@ impl Board for MacBoard {
     }
 }
 
-/// Replaces the pasteboard's contents with `item`.
+/// Replaces the pasteboard's contents with `item`. The caller holds
+/// `PASTEBOARD`.
 fn put(pb: &NSPasteboard, item: &Item) -> Result<()> {
     pb.clearContents();
     // SAFETY: reading AppKit constants that are initialised at load.
@@ -293,7 +318,7 @@ pub fn set(item: &Item) -> Result<()> {
 }
 
 fn set_named(name: Option<&str>, item: &Item) -> Result<()> {
-    autoreleasepool(|_| {
+    locked(|| {
         let pb = match name {
             Some(n) => NSPasteboard::pasteboardWithName(&NSString::from_str(n)),
             None => NSPasteboard::generalPasteboard(),
@@ -342,26 +367,28 @@ mod tests {
             let name = format!("seam-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst));
             let board = MacBoard::with(Some(name.clone()), Box::leak(Box::new(AtomicIsize::new(UNSET))));
             // A second handle stands in for another app.
-            let other = NSPasteboard::pasteboardWithName(&NSString::from_str(&name));
+            let other = locked(|| NSPasteboard::pasteboardWithName(&NSString::from_str(&name)));
             Self { board, other }
         }
 
         /// Copy data types in this order, as another app would.
         fn copy_data(&self, types: &[(&str, &[u8])]) {
-            self.other.clearContents();
-            for (ty, bytes) in types {
-                if *ty == "public.utf8-plain-text" {
-                    let t = std::str::from_utf8(bytes).unwrap();
-                    self.other.setString_forType(&NSString::from_str(t), &NSString::from_str(ty));
-                } else {
-                    self.other.setData_forType(Some(&NSData::with_bytes(bytes)), &NSString::from_str(ty));
+            locked(|| {
+                self.other.clearContents();
+                for (ty, bytes) in types {
+                    if *ty == "public.utf8-plain-text" {
+                        let t = std::str::from_utf8(bytes).unwrap();
+                        self.other.setString_forType(&NSString::from_str(t), &NSString::from_str(ty));
+                    } else {
+                        self.other.setData_forType(Some(&NSData::with_bytes(bytes)), &NSString::from_str(ty));
+                    }
                 }
-            }
+            })
         }
 
         /// Copy as another app would, optionally with marker types.
         fn copy(&self, text: &str, markers: &[&str]) {
-            unsafe {
+            locked(|| unsafe {
                 self.other.clearContents();
                 // Markers first: the poll runs concurrently now, and must never
                 // see the text without its marker.
@@ -369,7 +396,7 @@ mod tests {
                     self.other.setString_forType(&NSString::from_str(""), &NSString::from_str(m));
                 }
                 self.other.setString_forType(&NSString::from_str(text), NSPasteboardTypeString);
-            }
+            })
         }
     }
 
@@ -377,14 +404,23 @@ mod tests {
         fn drop(&mut self) {
             let _gate = POLL_GATE.write().unwrap_or_else(|e| e.into_inner());
             // SAFETY: releaseGlobally takes no arguments and returns void.
-            unsafe {
+            locked(|| unsafe {
                 let _: () = objc2::msg_send![&*self.other, releaseGlobally];
-            }
+            })
         }
     }
 
     async fn next(b: &mut MacBoard, ms: u64) -> Option<Item> {
         tokio::time::timeout(Duration::from_millis(ms), b.next_local()).await.ok().flatten()
+    }
+
+    /// Waits for a poll `next` left running. Dropping a board does not stop
+    /// its poll, which would otherwise claim a change meant for the next
+    /// board on the same counter.
+    async fn finish(mut b: MacBoard) {
+        if let Some(job) = b.pending.take() {
+            assert_eq!(job.await.unwrap(), None, "nothing changed");
+        }
     }
 
     #[tokio::test]
@@ -403,9 +439,11 @@ mod tests {
         let handled = p.board.handled;
         let mut first = MacBoard::with(p.board.name.clone(), handled);
         assert_eq!(next(&mut first, 300).await, None);
+        finish(first).await;
         p.copy("while disconnected", &[]);
         let mut second = MacBoard::with(p.board.name.clone(), handled);
         assert_eq!(next(&mut second, 1000).await, Some(Item::Text("while disconnected".into())));
+        finish(second).await;
         let mut third = MacBoard::with(p.board.name.clone(), handled);
         assert_eq!(next(&mut third, 500).await, None);
     }
@@ -417,7 +455,7 @@ mod tests {
         p.board.write(&Item::Text("from peer".into())).await.unwrap();
         assert_eq!(next(&mut p.board, 700).await, None);
         // The text is really there, and a later local copy still flows.
-        assert_eq!(read_shareable(&p.board.pasteboard()), Some(Item::Text("from peer".into())));
+        assert_eq!(locked(|| read_shareable(&p.board.pasteboard())), Some(Item::Text("from peer".into())));
         p.copy("mine", &[]);
         assert_eq!(next(&mut p.board, 1000).await, Some(Item::Text("mine".into())));
     }
@@ -436,12 +474,15 @@ mod tests {
             let (tx, rx) = std::sync::mpsc::channel();
             let value = marker.to_string();
             let app = std::thread::spawn(move || {
-                let pb = NSPasteboard::pasteboardWithName(&NSString::from_str(&name));
-                pb.clearContents();
-                unsafe { pb.setString_forType(&NSString::from_str("hunter2"), NSPasteboardTypeString) };
+                let pb = locked(|| {
+                    let pb = NSPasteboard::pasteboardWithName(&NSString::from_str(&name));
+                    pb.clearContents();
+                    unsafe { pb.setString_forType(&NSString::from_str("hunter2"), NSPasteboardTypeString) };
+                    pb
+                });
                 tx.send(()).unwrap();
                 std::thread::sleep(Duration::from_millis(15));
-                pb.setString_forType(&NSString::from_str(""), &NSString::from_str(&value));
+                locked(|| pb.setString_forType(&NSString::from_str(""), &NSString::from_str(&value)));
             });
             rx.recv().unwrap();
             // The text is on the pasteboard and the marker is not yet.
@@ -557,8 +598,8 @@ mod tests {
         assert_eq!(next(&mut p.board, 300).await, None);
         p.board.write(&Item::Png(PNG.to_vec())).await.unwrap();
         assert_eq!(next(&mut p.board, 700).await, None);
-        let data = p.board.pasteboard().dataForType(unsafe { NSPasteboardTypePNG }).unwrap();
-        assert_eq!(data.to_vec(), PNG);
+        let data = locked(|| p.board.pasteboard().dataForType(unsafe { NSPasteboardTypePNG }).unwrap().to_vec());
+        assert_eq!(data, PNG);
         p.copy("mine", &[]);
         assert_eq!(next(&mut p.board, 1000).await, Some(Item::Text("mine".into())));
     }
