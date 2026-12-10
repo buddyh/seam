@@ -19,6 +19,12 @@
 //! `-[NSPasteboard _updateTypeCacheIfNeeded]`. Polls run on the blocking pool,
 //! so every pasteboard access in this module holds `PASTEBOARD`.
 //!
+//! A poll on the blocking pool only reports what it saw; the board that
+//! receives the result records it in `handled`. Dropping a board cannot stop
+//! a poll that is already running, so a poll that outlives its board must
+//! not claim a change: the next board on the same counter would never send
+//! it.
+//!
 //! `SEAM_PASTEBOARD=<name>` selects a private named pasteboard instead of the
 //! general one. Tests and live trials use it so the real clipboard is never
 //! touched.
@@ -55,7 +61,8 @@ const SECRET_TYPES: &[&str] = &[
 ];
 
 /// The `changeCount` this process last handled, kept across reconnects so a
-/// reconnect sends only what changed in between.
+/// reconnect sends only what changed in between. Only a live board stores to
+/// it (see `Seen`).
 static HANDLED: AtomicIsize = AtomicIsize::new(UNSET);
 
 /// Serializes every use of an `NSPasteboard` in this process (see the module
@@ -74,7 +81,7 @@ pub struct MacBoard {
     handled: &'static AtomicIsize,
     /// A poll running on the blocking pool. Kept here so a cancelled
     /// `next_local` never loses the item that poll finds.
-    pending: Option<tokio::task::JoinHandle<Option<Item>>>,
+    pending: Option<tokio::task::JoinHandle<Seen>>,
     /// An item a poll found while `write` waited for it. `next_local` returns
     /// it first. A poll and a write never overlap, so a write can neither be
     /// read back as a local change nor have its count overwritten.
@@ -88,6 +95,26 @@ impl Drop for MacBoard {
         if let Some(p) = &self.pending {
             p.abort();
         }
+    }
+}
+
+/// What one poll saw. The board that receives it calls `claim`; a poll that
+/// outlived its board is dropped unclaimed, so the next board reads the
+/// same change again.
+#[derive(Debug, Default)]
+struct Seen {
+    /// The `changeCount` that `item` was read at, or that was skipped (a
+    /// secret, or nothing shareable). `None` when there is nothing to record.
+    count: Option<isize>,
+    item: Option<Item>,
+}
+
+impl Seen {
+    fn claim(self, handled: &AtomicIsize) -> Option<Item> {
+        if let Some(count) = self.count {
+            handled.store(count, Ordering::SeqCst);
+        }
+        self.item
     }
 }
 
@@ -111,9 +138,16 @@ impl MacBoard {
         }
     }
 
-    /// One poll. `Some(item)` when there is a new shareable item. Each
-    /// pasteboard access holds `PASTEBOARD`; the settle sleeps do not.
+    /// One poll, claimed at once. `Some(item)` when there is a new
+    /// shareable item.
+    #[cfg(test)]
     fn poll(&self) -> Option<Item> {
+        self.scan().claim(self.handled)
+    }
+
+    /// Looks for a change without recording it. Each pasteboard access holds
+    /// `PASTEBOARD`; the settle sleeps do not.
+    fn scan(&self) -> Seen {
         // Tests release their private pasteboards when done; a poll still
         // running on the blocking pool must finish before that happens.
         #[cfg(test)]
@@ -125,11 +159,13 @@ impl MacBoard {
         });
         let prev = self.handled.load(Ordering::SeqCst);
         if prev == UNSET {
-            self.handled.store(count, Ordering::SeqCst); // first connection: baseline
-            return None;
+            // First connection: baseline. Only from UNSET, so a late poll
+            // can never move a baseline a newer board already took.
+            let _ = self.handled.compare_exchange(UNSET, count, Ordering::SeqCst, Ordering::SeqCst);
+            return Seen::default();
         }
         if prev == count {
-            return None;
+            return Seen::default();
         }
         // Settle, then read, then check the count did not move under the
         // read. If it did, start over, so the item and the count we record
@@ -149,12 +185,11 @@ impl MacBoard {
                 continue;
             };
             if after == count {
-                self.handled.store(count, Ordering::SeqCst);
-                return item;
+                return Seen { count: Some(count), item };
             }
             count = after;
         }
-        None // still changing; the next poll tries again
+        Seen::default() // still changing; the next poll tries again
     }
 }
 
@@ -262,12 +297,14 @@ impl Board for MacBoard {
                 tokio::task::spawn_blocking(move || {
                     let mut board = MacBoard::with(name, handled);
                     board.settle = settle;
-                    board.poll()
+                    board.scan()
                 })
             });
-            let found = job.await.ok().flatten();
+            let seen = job.await.unwrap_or_default();
             self.pending = None;
-            if let Some(item) = found {
+            // Claimed here, with no await between the poll's end and the
+            // store, so only a board that is still alive records a change.
+            if let Some(item) = seen.claim(self.handled) {
                 return Some(item);
             }
             tokio::time::sleep(POLL).await;
@@ -277,7 +314,7 @@ impl Board for MacBoard {
     async fn write(&mut self, item: &Item) -> Result<()> {
         // Let a poll in progress finish first, and keep what it found.
         if let Some(job) = self.pending.take()
-            && let Some(found) = job.await.ok().flatten()
+            && let Some(found) = job.await.unwrap_or_default().claim(self.handled)
         {
             self.ready = Some(found);
         }
@@ -414,15 +451,6 @@ mod tests {
         tokio::time::timeout(Duration::from_millis(ms), b.next_local()).await.ok().flatten()
     }
 
-    /// Waits for a poll `next` left running. Dropping a board does not stop
-    /// its poll, which would otherwise claim a change meant for the next
-    /// board on the same counter.
-    async fn finish(mut b: MacBoard) {
-        if let Some(job) = b.pending.take() {
-            assert_eq!(job.await.unwrap(), None, "nothing changed");
-        }
-    }
-
     #[tokio::test]
     async fn baseline_is_not_sent_but_a_later_copy_is() {
         let mut p = Private::new();
@@ -439,13 +467,34 @@ mod tests {
         let handled = p.board.handled;
         let mut first = MacBoard::with(p.board.name.clone(), handled);
         assert_eq!(next(&mut first, 300).await, None);
-        finish(first).await;
+        drop(first); // its poll may still be running
         p.copy("while disconnected", &[]);
         let mut second = MacBoard::with(p.board.name.clone(), handled);
         assert_eq!(next(&mut second, 1000).await, Some(Item::Text("while disconnected".into())));
-        finish(second).await;
+        drop(second);
         let mut third = MacBoard::with(p.board.name.clone(), handled);
         assert_eq!(next(&mut third, 500).await, None);
+    }
+
+    /// A reconnect while a poll is settling: `next` timed out and the board
+    /// was dropped, but its poll on the blocking pool runs on and reads the
+    /// copy. It must leave the change for the next board.
+    #[tokio::test]
+    async fn a_dropped_boards_poll_leaves_the_change_to_the_next_board() {
+        let p = Private::new();
+        let handled = p.board.handled;
+        let mut first = MacBoard::with(p.board.name.clone(), handled);
+        first.settle = Duration::from_millis(300);
+        assert_eq!(first.poll(), None, "baseline");
+        p.copy("during reconnect", &[]);
+        assert_eq!(next(&mut first, 100).await, None, "still settling");
+        let leftover = first.pending.take().expect("a poll is still running");
+        drop(first);
+        let seen = leftover.await.unwrap();
+        assert_eq!(seen.item, Some(Item::Text("during reconnect".into())), "the leftover poll read the copy");
+        let mut second = MacBoard::with(p.board.name.clone(), handled);
+        assert_eq!(next(&mut second, 1000).await, Some(Item::Text("during reconnect".into())));
+        assert_eq!(next(&mut second, 500).await, None, "reported once");
     }
 
     #[tokio::test]
