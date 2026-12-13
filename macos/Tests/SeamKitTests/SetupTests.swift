@@ -195,6 +195,7 @@ private func atPairing() async -> (SetupFlow, FakePermissions, FakeBackend) {
 @MainActor @Test func edgeSaveFailureStaysOnTheStep() async {
     let (flow, _, backend) = await atPairing()
     flow.paired(name: "linux-box")
+    flow.setPeers([PeerInfo(name: "linux-box", addr: "one")])
     await flow.next()
     backend.fail = true
     await flow.next()
@@ -225,10 +226,46 @@ private func atPairing() async -> (SetupFlow, FakePermissions, FakeBackend) {
 @MainActor @Test func restartGoesBackToWelcomeAndClearsTheRun() async {
     let (flow, perms, _) = await atPairing()
     flow.paired(name: "linux-box")
+    flow.setPeers([PeerInfo(name: "linux-box", addr: "one")])
     await flow.next(); await flow.next()
     #expect(flow.step == .done)
     perms.accessibilityGranted = true
     flow.restart()
     #expect(flow.step == .welcome && flow.pairedPeer == nil && flow.savedEdge == nil)
     #expect(flow.skipped.isEmpty && flow.accessibility)
+}
+
+@MainActor @Test func anotherSetupRunStartsWithFreshChoices() async {
+    let (flow, perms, backend) = rig()
+    perms.microphone = .granted
+    flow.refreshPermissions()
+    for _ in 0..<2 {
+        await flow.next(); flow.skip()
+        #expect(!flow.wantsMic && !flow.micEnabled)
+        flow.wantsMic = true
+        await flow.next()
+        flow.skip()
+        flow.edge = "left"
+        flow.restart()
+        #expect(flow.edge == "right")
+    }
+    #expect(backend.mic == [true, true])
+}
+
+@MainActor @Test func edgeChoiceStaysWithTheSelectedPeer() async {
+    let (flow, _, backend) = await atPairing()
+    let first = PeerInfo(name: "First", fingerprint: "a", addr: "one", edge: "left")
+    let second = PeerInfo(name: "Second", fingerprint: "b", addr: "two")
+    flow.setPeers([first, second])
+    await flow.next()
+    flow.edge = "top"
+    flow.setPeers([second, first])
+    #expect(flow.edgeTarget == first.name && flow.edge == "top")
+    var replacement = first
+    replacement.fingerprint = "c"
+    flow.setPeers([second, replacement])
+    await flow.next()
+    #expect(flow.step == .edge && backend.edges.isEmpty)
+    flow.back()
+    #expect(flow.edgeTarget == second.name && flow.edge == "right")
 }

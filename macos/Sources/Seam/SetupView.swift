@@ -60,11 +60,7 @@ struct SetupView: View {
 
     private var pairingBusy: Bool { flow.step == .pairing && model.pairing.phase.isBusy }
 
-    private var canContinue: Bool {
-        guard flow.canContinue, !pairingBusy else { return false }
-        guard flow.step == .pairing, let target = flow.edgeTarget else { return true }
-        return model.status?.peers.contains { $0.name == target && $0.addr != nil } == true
-    }
+    private var canContinue: Bool { flow.canContinue && !pairingBusy }
 
     private var buttons: some View {
         HStack {
