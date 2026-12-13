@@ -114,3 +114,23 @@ public struct AudioState: Sendable, Decodable, Equatable {
         return p
     }
 }
+
+extension Status {
+    /// Explain an idle route using only state the daemon has reported.
+    /// A routed device can stay warm briefly without carrying audio.
+    public func audioRoute(microphone: Bool) -> String {
+        guard let audio else { return "Unavailable" }
+        guard peers.contains(where: \.connected) else { return "No peer connected" }
+        if microphone ? audio.micRouted : audio.speakersRouted {
+            return microphone ? "Routed to peer" : "Routed to this Mac"
+        }
+        if features[microphone ? "mic" : "speakers"] == false { return "Sharing off" }
+        let mode = microphone ? audio.micMode : audio.speakersMode
+        if mode == .auto {
+            if audio.held { return "Held off by Call Guard" }
+            if !input { return "Input sharing off" }
+            if !focus.isRemote { return "Waiting for remote input" }
+        }
+        return "Not routed"
+    }
+}
