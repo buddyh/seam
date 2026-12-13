@@ -31,7 +31,7 @@ struct SettingsView: View {
             sidebar
             Divider()
             VStack(alignment: .leading, spacing: 0) {
-                Text(tab.title)
+                Text(tab == .audio ? "Audio & Call Guard" : tab.title)
                     .font(.title2.bold())
                     .accessibilityAddTraits(.isHeader)
                     .padding(.horizontal, 20)
@@ -59,6 +59,16 @@ struct SettingsView: View {
     private var sidebar: some View {
         VStack(spacing: 3) {
             ForEach(Tab.allCases) { item in
+                if item == .peers || item == .permissions {
+                    Text(item == .peers ? "Sharing" : "System")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, 10)
+                        .padding(.top, 14)
+                        .padding(.bottom, 3)
+                        .accessibilityAddTraits(.isHeader)
+                }
                 Button {
                     model.selectedSettingsTab = item.rawValue
                 } label: {
@@ -66,7 +76,7 @@ struct SettingsView: View {
                         Image(systemName: item.symbol)
                             .frame(width: 20)
                             .foregroundStyle(item == tab ? Color.accentColor : .secondary)
-                        Text(item.title)
+                        Text(item.title).fontWeight(item == tab ? .medium : .regular)
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 9)
@@ -119,6 +129,19 @@ private struct GeneralTab: View {
 
     var body: some View {
         Form {
+            if model.status?.peers.isEmpty == true {
+                Section {
+                    Button("Pair a Machine…") {
+                        model.selectedSettingsTab = "peers"
+                        model.pairing.sheetOpen = true
+                    }
+                    .disabled(model.setupVisible)
+                } header: {
+                    Text("Connect your first machine")
+                } footer: {
+                    formFooter("Start Seam on both machines, then compare the pairing codes.")
+                }
+            }
             Section {
                 Toggle("Start Seam at login", isOn: Binding(
                     get: { model.startsAtLogin },
@@ -136,8 +159,23 @@ private struct GeneralTab: View {
                     },
                     set: { model.shareInput = $0 }))
                     .disabled(model.inputForcedOff || model.usesExternalDaemon)
+                if model.waitingForAccessibility {
+                    Button("Review Permissions…") { model.selectedSettingsTab = "permissions" }
+                }
+            } header: {
+                Text("Keyboard and mouse")
             } footer: {
                 formFooter(inputNote)
+            }
+            Section {
+                LabeledContent("Take input back") {
+                    Text("Control + Option + Esc")
+                }
+                LabeledContent("Clipboard history") {
+                    Text(model.clipHotKeyActive ? "Control + Option + V" : "Shortcut unavailable")
+                }
+            } header: {
+                Text("Shortcuts")
             }
             if let error = model.commandErrors[.loginItem] {
                 CommandErrorLabel(message: error)
@@ -178,16 +216,23 @@ private struct PeersTab: View {
                                 onRemove: { removing = peer }
                             )
                         }
+                    } header: {
+                        Text("Paired machines")
+                    } footer: {
+                        formFooter("Choose a whole screen edge here. For part of an edge or multiple displays, use Displays.")
+                    }
+                    Section {
+                        Button("Arrange Displays…") { model.selectedSettingsTab = "displays" }
                     }
                 }
                 .formStyle(.grouped)
                 .scrollContentBackground(.hidden)
             } else {
                 ContentUnavailableView(
-                    model.connection == .connected ? "No peers" : model.summary,
+                    model.connection == .connected ? "Pair your first machine" : model.summary,
                     systemImage: "display.2",
                     description: Text(model.connection == .connected
-                                      ? "Pair a machine to share input, clipboard and audio."
+                                      ? "Start Seam on both machines. Choose Pair a Machine below and compare the six digits on both screens."
                                       : "Peers appear when the daemon is connected."))
             }
             Divider()
@@ -197,8 +242,11 @@ private struct PeersTab: View {
                 }
                 HStack {
                     Button("Pair a Machine…") { model.pairing.sheetOpen = true }
-                        .disabled(model.connection != .connected)
-                    if let notice = model.notice {
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.connection != .connected || model.setupVisible)
+                    if model.setupVisible {
+                        Text("Continue pairing in Set Up Seam.").font(.callout).foregroundStyle(.secondary)
+                    } else if let notice = model.notice {
                         Text(notice).font(.callout).foregroundStyle(.secondary)
                         Button("Restart Daemon") { model.restartDaemon() }
                             .disabled(model.usesExternalDaemon)
@@ -222,7 +270,7 @@ private struct PeersTab: View {
             get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { peer in
             Button("Remove", role: .destructive) { model.removePeer(peer.name) }
         } message: { _ in
-            Text("The machine will need to pair again before it can connect.")
+            Text("This also removes its display seams. To reconnect, pair this machine again.")
         }
     }
 }
@@ -242,8 +290,17 @@ private struct PeerRow: View {
                 .frame(width: 8, height: 8)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(peer.name).font(.headline).lineLimit(1)
-                Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                HStack(spacing: 8) {
+                    Text(peer.name).font(.headline).lineLimit(1).help(peer.name)
+                    Text(connectionLabel)
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                }
+                Text(peer.addressDescription)
+                    .font(.callout).foregroundStyle(.secondary)
+                    .lineLimit(2).truncationMode(.middle)
+                    .help(peer.addressDescription)
             }
             Spacer(minLength: 8)
             Group {
@@ -254,7 +311,7 @@ private struct PeerRow: View {
                     Picker("Edge", selection: Binding(
                         get: { peer.edge ?? "none" },
                         set: { onEdge($0 == "none" ? nil : $0) })) {
-                        if peer.edge == nil { Text("Not set").tag("none") }
+                        Text("Not set").tag("none")
                         Text("Left").tag("left")
                         Text("Right").tag("right")
                         Text("Top").tag("top")
@@ -279,11 +336,9 @@ private struct PeerRow: View {
         .padding(.vertical, 3)
     }
 
-    private var detail: String {
-        let address = peer.addr ?? "No dial address"
-        guard peer.connected else { return "Offline · \(address)" }
-        if let ms = peer.latencyMs { return "Connected · \(address) · \(ms) ms" }
-        return "Connected · \(address)"
+    private var connectionLabel: String {
+        guard peer.connected else { return "Offline" }
+        return peer.latencyMs.map { "Connected · \($0) ms" } ?? "Connected"
     }
 }
 
@@ -295,7 +350,7 @@ enum PeerAddress {
         guard let separator = value.lastIndex(of: ":") else { return false }
         let port = value[value.index(after: separator)...]
         guard !port.isEmpty, port.utf8.allSatisfy({ (48...57).contains($0) }),
-              UInt16(port) != nil else { return false }
+              let number = UInt16(port), number > 0 else { return false }
 
         let host = value[..<separator]
         if host.hasPrefix("["), host.hasSuffix("]") {
@@ -343,6 +398,10 @@ private struct EditPeerSheet: View {
 
     private var address: String { addr.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var valid: Bool { address.isEmpty || PeerAddress.isValid(address) }
+    private var samePeer: Bool {
+        model.status?.peers.contains { $0.name == peer.name && $0.fingerprint == peer.fingerprint } == true
+    }
+    private var changed: Bool { address != (peer.addr ?? "") || edge != (peer.edge ?? "none") }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -371,7 +430,11 @@ private struct EditPeerSheet: View {
 
             Divider()
             VStack(alignment: .leading, spacing: 10) {
-                if let error { CommandErrorLabel(message: error) }
+                if !samePeer {
+                    CommandErrorLabel(message: "This peer is no longer available. Close the editor and check Peers.")
+                } else if let error {
+                    CommandErrorLabel(message: error)
+                }
                 HStack {
                     Spacer()
                     Button("Cancel") { dismiss() }
@@ -380,7 +443,7 @@ private struct EditPeerSheet: View {
                     Button(saving ? "Saving…" : "Save", action: save)
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
-                        .disabled(!valid || saving)
+                        .disabled(!valid || !samePeer || !changed || saving)
                 }
             }
             .padding(.horizontal, 20)
@@ -391,13 +454,13 @@ private struct EditPeerSheet: View {
     }
 
     private func save() {
-        guard valid, !saving else { return }
+        guard valid, samePeer, changed, !saving else { return }
         saving = true
         error = nil
         Task {
             defer { saving = false }
             do {
-                try await model.updatePeer(peer.name, addr: address.isEmpty ? nil : address,
+                try await model.updatePeer(peer, addr: address.isEmpty ? nil : address,
                                            edge: edge == "none" ? nil : edge)
                 dismiss()
             } catch {
@@ -469,20 +532,20 @@ private struct AudioTab: View {
 
     private var audioForm: some View {
         Form {
-            if let audio = model.status?.audio {
+            if let status = model.status, let audio = status.audio {
                 let peer = model.connectedPeerName ?? "the remote machine"
                 Section {
                     Toggle("Play audio from \(peer) on this Mac", isOn: featureBinding("speakers"))
                     modePicker("Mode", selection: Binding(get: { audio.speakersMode },
                                                           set: { model.setAudio(speakers: $0) }))
-                    routingRow(audio.speakersRouted, activeText: "Playing on this Mac")
+                    routingRow(status, microphone: false, routed: audio.speakersRouted)
                 } header: {
-                    Text("Speakers")
+                    Label("Speakers", systemImage: "speaker.wave.2")
                 } footer: {
                     VStack(alignment: .leading) {
                         formFooter(audio.speakersMode == .manual
-                                   ? "When enabled, audio plays here while the peer is connected."
-                                   : "When enabled, audio plays here while the keyboard and mouse are on \(peer).")
+                                   ? "Manual keeps speakers routed here while sharing is on and the peer is connected."
+                                   : "Automatic follows the keyboard and mouse to \(peer).")
                         if let error = model.commandErrors[.feature("speakers")] {
                             CommandErrorLabel(message: error)
                                 .multilineTextAlignment(.leading)
@@ -493,14 +556,17 @@ private struct AudioTab: View {
                     Toggle("Use this Mac’s mic on \(peer)", isOn: featureBinding("mic"))
                     modePicker("Mode", selection: Binding(get: { audio.micMode },
                                                           set: { model.setAudio(mic: $0) }))
-                    routingRow(audio.micRouted, activeText: "Sending to \(peer)")
+                    routingRow(status, microphone: true, routed: audio.micRouted)
+                    if status.features["mic"] == true && model.microphone != .authorized && !model.usesExternalDaemon {
+                        Button("Review Microphone Access…") { model.selectedSettingsTab = "permissions" }
+                    }
                 } header: {
-                    Text("Microphone")
+                    Label("Microphone", systemImage: "mic")
                 } footer: {
                     VStack(alignment: .leading) {
                         formFooter(audio.micMode == .manual
-                                   ? "The microphone stays in use while sharing is enabled and the peer is connected."
-                                   : "When enabled, the microphone is shared while the keyboard and mouse are on \(peer).")
+                                   ? "Manual keeps the mic in use while sharing is on and the peer is connected."
+                                   : "Automatic shares the mic when you move to \(peer).")
                         if let error = model.commandErrors[.feature("mic")] {
                             CommandErrorLabel(message: error)
                                 .multilineTextAlignment(.leading)
@@ -512,8 +578,8 @@ private struct AudioTab: View {
                         get: { audio.callGuard },
                         set: { model.setAudio(callGuard: $0) })) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Hold while a call is active")
-                            Text("Keeps the current routing on either machine during a call in Automatic mode.")
+                            Text("Keep audio routes during calls")
+                            Text("Automatic routes stay on or off until the call ends on either machine.")
                                 .font(.callout).foregroundStyle(.secondary)
                         }
                     }
@@ -522,7 +588,7 @@ private struct AudioTab: View {
                         callRow(name, audio.peerCall)
                     }
                 } header: {
-                    Text("Calls")
+                    Label("Call Guard", systemImage: "phone")
                 }
             } else {
                 Section {
@@ -550,15 +616,16 @@ private struct AudioTab: View {
     private func modePicker(_ title: String, selection: Binding<AudioMode>) -> some View {
         Picker(title, selection: selection) {
             Text("Manual").tag(AudioMode.manual)
-            Text("Automatic (follow input)").tag(AudioMode.auto)
+            Text("Automatic").tag(AudioMode.auto)
         }
     }
 
-    private func routingRow(_ routed: Bool, activeText: String) -> some View {
-        LabeledContent("Routing") {
-            Label(routed ? activeText : (model.connectedPeerName == nil ? "No peer connected" : "Inactive"),
-                  systemImage: routed ? "checkmark.circle.fill" : "minus.circle")
-                .foregroundStyle(routed ? Color.green : .secondary)
+    private func routingRow(_ status: Status, microphone: Bool, routed: Bool) -> some View {
+        let active = routed && model.connectedPeerName != nil
+        return LabeledContent("Route") {
+            Label(status.audioRoute(microphone: microphone),
+                  systemImage: active ? "checkmark.circle.fill" : "minus.circle")
+                .foregroundStyle(active ? Color.green : .secondary)
         }
     }
 

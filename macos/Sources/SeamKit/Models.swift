@@ -189,3 +189,20 @@ public struct Hello: Sendable, Decodable, Equatable {
     public var proto: Int?
     public var role: String?
 }
+
+extension PeerInfo {
+    /// The active endpoint can differ from the saved address, especially for incoming connections.
+    public var addressDescription: String {
+        let saved = addr.map { "Dial \($0)" } ?? "Incoming only"
+        guard connected, let remoteAddr else { return saved }
+        return remoteAddr == addr ? remoteAddr : "\(remoteAddr) · \(saved)"
+    }
+
+    /// Omit untouched fields so saving one change cannot undo another client's edit.
+    public func updateParams(address: String?, edge: String?) -> [String: JSONValue] {
+        var params: [String: JSONValue] = ["name": .string(name)]
+        if address != addr { params["addr"] = address.map(JSONValue.string) ?? .null }
+        if edge != self.edge { params["edge"] = edge.map(JSONValue.string) ?? .null }
+        return params
+    }
+}

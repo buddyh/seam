@@ -69,8 +69,18 @@ struct MenuContent: View {
 
         Divider()
 
-        Button("Set Up Seam...") { model.requestSetup() }
-        Button("Settings...") { SettingsWindow.open(openWindow) }
+        Button("Audio & Call Guard…") {
+            model.selectedSettingsTab = "audio"
+            SettingsWindow.open(openWindow)
+        }
+        Button(model.pairing.phase.isBusy ? "Show Pairing…" : "Pair a Machine…") {
+            model.selectedSettingsTab = "peers"
+            model.pairing.sheetOpen = true
+            SettingsWindow.open(openWindow)
+        }
+        .disabled(model.connection != .connected || model.setupVisible)
+        Button("Set Up Seam…") { model.requestSetup() }
+        Button("Settings…") { SettingsWindow.open(openWindow) }
             .keyboardShortcut(",")
         Button("Quit Seam") { model.quit() }
             .keyboardShortcut("q")

@@ -15,6 +15,12 @@ public struct PairState: Sendable, Decodable, Equatable {
     public var replaces: Bool
     public var error: String?
 
+    /// The comparison code is exactly six ASCII digits, including leading zeros.
+    public var hasValidCode: Bool {
+        guard let code else { return false }
+        return code.utf8.count == 6 && code.utf8.allSatisfy { (48...57).contains($0) }
+    }
+
     enum CodingKeys: String, CodingKey {
         case state, mode, code, fingerprint, replaces, error
         case expiresIn = "expires_in"
@@ -91,6 +97,7 @@ public final class PairController {
 
     @ObservationIgnored private let client: ControlClient
     private var confirming = false
+    @ObservationIgnored private var revision = 0
 
     public init(client: ControlClient) { self.client = client }
 
@@ -100,9 +107,17 @@ public final class PairController {
 
     public func apply(_ event: ControlEvent) {
         switch event {
-        case .pair(let st): apply(st)
-        case .disconnected: connectionLost()
-        case .connected: Task { await syncFromDaemon() }
+        case .pair(let st):
+            // Even a terminal event received while idle supersedes a pending
+            // snapshot of a session that has already ended.
+            if !phase.isBusy { revision &+= 1 }
+            apply(st)
+        case .disconnected:
+            revision &+= 1
+            connectionLost()
+        case .connected:
+            revision &+= 1
+            Task { [revision] in await syncFromDaemon(at: revision) }
         default: break
         }
     }
@@ -135,20 +150,23 @@ public final class PairController {
             guard phase.isBusy else { return }
             phase = .finished(.timedOut)
         default:
-            break  // unknown future state
+            return  // unknown future state
         }
+        revision &+= 1
     }
 
     /// Picks up a pairing that is already running (for example started by
     /// `seam pair`) when the app connects or reconnects.
-    private func syncFromDaemon() async {
-        guard let data = try? await client.request("pair_status"),
+    private func syncFromDaemon(at snapshot: Int) async {
+        guard snapshot == revision, let data = try? await client.request("pair_status"),
+              snapshot == revision,
               let st = try? data.decode(PairState.self) else { return }
         apply(st)
     }
 
     /// Quit: nothing to keep, the daemon is going away with its pairing.
     public func closeForQuit() {
+        revision &+= 1
         phase = .idle
         sheetOpen = false
     }
@@ -168,6 +186,8 @@ public final class PairController {
     /// Starts a pairing. With `addr` this Mac dials; without it, it accepts.
     public func start(addr: String?, name: String?, edge: String) async {
         guard !phase.isBusy else { return }
+        revision &+= 1
+        let attempt = revision
         phase = .starting
         owned = true
         deadline = nil
@@ -182,40 +202,46 @@ public final class PairController {
         do {
             let data = try await client.request("pair_start", params)
             // Events can overtake the reply; only the first state is taken from it.
-            if case .starting = phase, let st = try? data.decode(PairState.self) { apply(st) }
-        } catch {
-            if case .starting = phase {
-                phase = .finished(.failed(error.localizedDescription))
+            guard attempt == revision, case .starting = phase else { return }
+            guard let st = try? data.decode(PairState.self), st.state == "waiting" else {
+                throw ControlError.badReply
             }
+            apply(st)
+        } catch {
+            guard attempt == revision, case .starting = phase else { return }
+            phase = .finished(.failed(error.localizedDescription))
             if case ControlError.timedOut = error { _ = try? await client.request("pair_cancel") }
         }
     }
 
     /// The person's answer to the code on screen.
     public func confirm(accept: Bool) async {
-        guard case .active(let st) = phase, st.state == "code", !confirming else { return }
+        guard case .active(let st) = phase, st.state == "code", !confirming,
+              !accept || st.hasValidCode else { return }
+        let attempt = revision
         confirming = true
         defer { confirming = false }
         commandError = nil
         do {
             try await client.request("pair_confirm", ["accept": .bool(accept)])
         } catch {
-            commandError = error.localizedDescription
+            if attempt == revision { commandError = error.localizedDescription }
         }
     }
 
     /// Ends the pairing. The final state arrives as a `cancelled` event.
     public func cancel() async {
         guard phase.isBusy else { return }
+        let attempt = revision
         do {
             let data = try await client.request("pair_cancel")
-            if data["was_active"] == .bool(false), phase.isBusy {
+            if attempt == revision, data["was_active"] == .bool(false), phase.isBusy {
                 phase = .finished(.cancelled("Pairing cancelled. Nothing was saved."))
             }
         } catch {
             // The daemon may still be pairing: stay busy so the next event is
             // matched to this app, and say that cancelling failed.
-            if phase.isBusy { commandError = "Could not cancel: \(error.localizedDescription)" }
+            if attempt == revision, phase.isBusy { commandError = "Could not cancel: \(error.localizedDescription)" }
         }
     }
 

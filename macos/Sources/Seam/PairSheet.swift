@@ -9,8 +9,8 @@ struct PairSheet: View {
     private var pairing: PairController { model.pairing }
 
     private enum Mode: String, CaseIterable, Identifiable {
-        case dial = "Connect to a machine"
-        case accept = "Wait for a machine"
+        case dial = "Connect"
+        case accept = "Listen"
         var id: String { rawValue }
     }
 
@@ -75,9 +75,11 @@ struct PairSheet: View {
     @ViewBuilder private var content: some View {
         switch pairing.phase {
         case .idle: form
-        case .starting: progress("Contacting the other machine…")
+        case .starting: progress(mode == .dial ? "Connecting…" : "Starting listener…")
         case .active(let state):
             switch state.state {
+            case "code" where !state.hasValidCode:
+                problem("Invalid pairing code", "Decline this request and start again. Both machines must show six digits.")
             case "code": codeView(state, confirmed: false)
             case "confirmed": codeView(state, confirmed: true)
             default: waiting(state)
@@ -96,9 +98,10 @@ struct PairSheet: View {
                 .disabled(model.connection != .connected || (mode == .dial && addr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
         case .active(let state) where state.state == "code":
             Button("Decline") { Task { await pairing.confirm(accept: false) } }
-            Button("Codes Match") { Task { await pairing.confirm(accept: true) } }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
+            if state.hasValidCode {
+                Button("Codes Match") { Task { await pairing.confirm(accept: true) } }
+                    .buttonStyle(.borderedProminent)
+            }
         case .starting, .active:
             Button("Cancel Pairing") { Task { await pairing.cancel() } }
         case .finished(.done):
@@ -145,11 +148,17 @@ struct PairSheet: View {
             .pickerStyle(.segmented).labelsHidden()
 
             if mode == .dial {
-                Text("Run Seam on the other machine and start `seam pair --accept` there, then enter its address.")
+                Text("On the other machine, start Seam and run this command.")
                     .font(.callout).foregroundStyle(.secondary)
+                Text("seam pair --accept")
+                    .font(.system(.body, design: .monospaced))
+                    .textSelection(.enabled)
+                    .padding(9)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
                 Form {
-                    TextField("Address", text: $addr, prompt: Text("linux-box.local or host:7461"))
-                    TextField("Name", text: $name, prompt: Text("Optional"))
+                    TextField("Address", text: $addr, prompt: Text("Host name or IP, optional port"))
+                    TextField("Save as", text: $name, prompt: Text("Optional"))
                     if !embedded {
                         Picker("Screen edge", selection: $edge) {
                             Text("Right of this Mac").tag("right")
@@ -161,7 +170,7 @@ struct PairSheet: View {
                 }
                 .formStyle(.columns)
             } else {
-                Text("Listen for two minutes. Run `seam pair <this Mac’s address>` on the other machine.")
+                Text("This Mac will listen for two minutes. On the other machine, run `seam pair` followed by this Mac’s address.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             if model.connection != .connected {
@@ -174,7 +183,7 @@ struct PairSheet: View {
     private func start() {
         let address = mode == .dial ? addr.trimmingCharacters(in: .whitespacesAndNewlines) : nil
         let peerName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        Task { await pairing.start(addr: address, name: peerName.isEmpty ? nil : peerName, edge: edge) }
+        Task { await pairing.start(addr: address, name: address == nil || peerName.isEmpty ? nil : peerName, edge: edge) }
     }
 
     // MARK: Waiting and confirmation
@@ -265,7 +274,7 @@ struct PairSheet: View {
                 }
             }
         case .failed(let message):
-            problem("Pairing failed", message + " Nothing was saved.")
+            problem("Pairing failed", message)
         case .cancelled(let message):
             problem("Pairing cancelled", message)
         case .timedOut:

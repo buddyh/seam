@@ -83,6 +83,8 @@ public final class SetupFlow {
     public private(set) var error: String?
     public private(set) var busy = false
 
+    // A status refresh can reorder or replace peers while the edge page is open.
+    private var edgePeer: PeerInfo?
     @ObservationIgnored private var edgeSeededFor: String?
     @ObservationIgnored private let permissions: PermissionProvider
     @ObservationIgnored private let backend: SetupBackend
@@ -103,7 +105,7 @@ public final class SetupFlow {
     /// The peer whose edge the edge step sets: the one paired now, else the
     /// first dialable one from before.
     public var edgeTarget: String? {
-        pairedPeer ?? knownPeers.first(where: { $0.addr != nil })?.name
+        edgePeer?.name ?? pairedPeer ?? knownPeers.first(where: { $0.addr != nil })?.name
     }
 
     /// The steps this run shows, for the progress row.
@@ -143,7 +145,7 @@ public final class SetupFlow {
         guard let target = edgeTarget, target != edgeSeededFor,
               let peer = knownPeers.first(where: { $0.name == target }) else { return }
         edgeSeededFor = target
-        if let e = peer.edge { edge = e }
+        edge = peer.edge ?? "right"
     }
 
     // MARK: navigation
@@ -154,8 +156,14 @@ public final class SetupFlow {
         case .welcome, .done: return true
         case .accessibility: return accessibility
         case .microphone: return !wantsMic || microphone == .granted
-        case .pairing: return edgeTarget != nil
-        case .edge: return edgeTarget != nil
+        case .pairing:
+            guard let target = edgeTarget else { return false }
+            return knownPeers.contains { $0.name == target && $0.addr != nil }
+        case .edge:
+            guard let edgePeer else { return false }
+            return knownPeers.contains {
+                $0.name == edgePeer.name && $0.fingerprint == edgePeer.fingerprint && $0.addr != nil
+            }
         }
     }
 
@@ -164,7 +172,7 @@ public final class SetupFlow {
         switch step {
         case .accessibility: return !accessibility
         case .microphone: return wantsMic && microphone != .granted
-        case .pairing: return edgeTarget == nil
+        case .pairing: return !canContinue
         default: return false
         }
     }
@@ -188,6 +196,8 @@ public final class SetupFlow {
             }
             step = .pairing
         case .pairing:
+            let target = edgeTarget
+            edgePeer = knownPeers.first { $0.name == target }
             step = .edge
         case .edge:
             guard let target = edgeTarget else { return }
@@ -217,6 +227,10 @@ public final class SetupFlow {
     public func back() {
         guard canGoBack, let prev = SetupStep(rawValue: step.rawValue - 1) else { return }
         error = nil
+        if step == .edge {
+            edgePeer = nil
+            seedEdge()
+        }
         step = prev
     }
 
@@ -224,7 +238,12 @@ public final class SetupFlow {
     public func restart() {
         step = .welcome
         pairedPeer = nil
+        wantsMic = false
+        micEnabled = false
+        edgePeer = nil
+        edge = "right"
         edgeSeededFor = nil
+        seedEdge()
         savedEdge = nil
         restartRequired = false
         skipped = []

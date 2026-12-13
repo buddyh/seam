@@ -134,3 +134,36 @@ private let audioJSON = """
     let flagged = Status(name: "mac", seamsDecodeError: "corrupt")
     #expect(flagged.seamsDecodeError == "corrupt")
 }
+
+@Test func peerDetailsSeparateLiveAndSavedAddresses() {
+    var peer = PeerInfo(name: "Desktop", connected: true, remoteAddr: "live")
+    #expect(peer.addressDescription == "live · Incoming only")
+    peer.addr = "saved"
+    #expect(peer.addressDescription == "live · Dial saved")
+    peer.connected = false
+    #expect(peer.addressDescription == "Dial saved")
+    peer.addr = nil
+    #expect(peer.addressDescription == "Incoming only")
+}
+
+@Test func peerEditsClearOnlyTheRequestedField() {
+    let peer = PeerInfo(name: "Desktop", addr: "saved", edge: "right")
+    #expect(peer.updateParams(address: "saved", edge: nil) == ["name": .string("Desktop"), "edge": .null])
+    #expect(peer.updateParams(address: nil, edge: "right") == ["name": .string("Desktop"), "addr": .null])
+}
+
+@Test func idleAudioExplainsAutomaticRoutingWithoutClaimingPlayback() {
+    var status = Status(name: "Mac", features: ["mic": true], audio: AudioState())
+    #expect(status.audioRoute(microphone: true) == "No peer connected")
+    status.peers = [PeerInfo(name: "Desktop", connected: true)]
+    #expect(status.audioRoute(microphone: true) == "Waiting for remote input")
+    status.input = false
+    #expect(status.audioRoute(microphone: true) == "Input sharing off")
+    status.audio?.held = true
+    #expect(status.audioRoute(microphone: true) == "Held off by Call Guard")
+    #expect(status.audioRoute(microphone: false) == "Not routed")
+    status.features["mic"] = false
+    #expect(status.audioRoute(microphone: true) == "Sharing off")
+    status.audio?.speakersRouted = true
+    #expect(status.audioRoute(microphone: false) == "Routed to this Mac")
+}

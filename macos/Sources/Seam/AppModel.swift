@@ -314,12 +314,8 @@ final class AppModel {
         perform("peer_remove", ["name": .string(name)], scope: .peers)
     }
 
-    func updatePeer(_ name: String, addr: String?, edge: String?) async throws {
-        try await peerUpdate([
-            "name": .string(name),
-            "addr": addr.map(JSONValue.string) ?? .null,
-            "edge": edge.map(JSONValue.string) ?? .null,
-        ])
+    func updatePeer(_ peer: PeerInfo, addr: String?, edge: String?) async throws {
+        try await peerUpdate(peer.updateParams(address: addr, edge: edge))
     }
 
     /// Changes the dial address while preserving any existing edge.
@@ -364,6 +360,7 @@ final class AppModel {
 
     private func peerUpdate(_ params: [String: JSONValue]) async throws {
         let reply = try await client.request("peer_update", params)
+        commandErrors[.peers] = nil
         if reply["restart_required"] == .bool(true) {
             notice = "The new screen edge applies after the daemon restarts."
         }
