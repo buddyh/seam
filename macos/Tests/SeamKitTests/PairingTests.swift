@@ -300,3 +300,51 @@ private let codeEvent = #"{"state":"code","mode":"dial","expires_in":120,"code":
     guard case .active(let s) = c.phase else { Issue.record("expected active"); return }
     #expect(s.code == "482913" && !c.owned && c.sheetOpen)
 }
+
+@MainActor @Test func malformedStartAllowsRetry() async {
+    let r = Rig(); defer { r.stop() }
+    await r.connect()
+    let c = r.controller
+    for data in ["{}", #"{"state":"unexpected"}"#] {
+        let start = Task { await c.start(addr: nil, name: nil, edge: "right") }
+        let req = await r.request()
+        r.reply(reqID(req), data)
+        await start.value
+        #expect(c.phase == .finished(.failed(ControlError.badReply.localizedDescription)))
+        guard !c.phase.isBusy else { return }
+        c.reset()
+    }
+}
+
+@MainActor @Test func stalePairStatusCannotFinishANewAttempt() async {
+    let r = Rig(); defer { r.stop() }
+    await r.connect()
+    let c = r.controller
+    c.apply(.connected(nil, Status(name: "Mac")))
+    let snapshot = await r.request()
+    #expect(snapshot["cmd"] == .string("pair_status"))
+    c.apply(.pair(PairState(state: "waiting")))
+    r.reply(reqID(snapshot), #"{"state":"done","peer_name":"Old"}"#)
+    try? await Task.sleep(for: .milliseconds(100))
+    #expect(c.phase == .active(PairState(state: "waiting")))
+}
+
+@Test func comparisonCodeMustBeSixASCIIDigits() {
+    #expect(PairState(state: "code", code: "000123").hasValidCode)
+    for code in [nil, "", "12345", "1234567", "12 345", "１２３４５６", "------"] {
+        #expect(!PairState(state: "code", code: code).hasValidCode)
+    }
+}
+
+@MainActor @Test func missingCodeCannotBeAcceptedButCanBeDeclined() async {
+    let r = Rig(); defer { r.stop() }
+    await r.connect()
+    let c = r.controller
+    c.apply(.pair(PairState(state: "code")))
+    await c.confirm(accept: true)
+    let decline = Task { await c.confirm(accept: false) }
+    let request = await r.request()
+    #expect(request["accept"] == .bool(false))
+    r.reply(reqID(request), "{}")
+    await decline.value
+}
