@@ -62,6 +62,11 @@ struct SetupView: View {
 
     private var canContinue: Bool { flow.canContinue && !pairingBusy }
 
+    private var skipTitle: String {
+        guard flow.step == .pairing else { return "Skip" }
+        return flow.pairedPeer == nil ? "Pair Later" : "Set Edge Later"
+    }
+
     private var buttons: some View {
         HStack {
             if flow.canGoBack {
@@ -74,7 +79,7 @@ struct SetupView: View {
                     .foregroundStyle(.red).font(.callout).lineLimit(2)
             }
             if flow.canSkip {
-                Button(flow.step == .pairing ? "Pair Later" : "Skip") { leavePairing(); flow.skip() }
+                Button(skipTitle) { leavePairing(); flow.skip() }
                     .disabled(pairingBusy)
             }
             if flow.step == .done {
@@ -362,8 +367,12 @@ private struct EdgePage: View {
                 EdgeChoice(edge: "top", peer: peer, selected: flow.edge == "top") { flow.edge = "top" }
                 EdgeChoice(edge: "bottom", peer: peer, selected: flow.edge == "bottom") { flow.edge = "bottom" }
             }
-            Text("You can fine-tune per-monitor edges and crossing segments later in Settings, Displays.")
-                .font(.callout).foregroundStyle(.secondary)
+            if !flow.busy && !flow.canContinue {
+                StatusLine(kind: .warn, text: "This peer is no longer available. Go back to check the pairing.")
+            } else {
+                Text("You can fine-tune per-monitor edges and crossing segments later in Settings, Displays.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
         }
     }
 }

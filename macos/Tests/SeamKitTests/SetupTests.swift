@@ -269,3 +269,13 @@ private func atPairing() async -> (SetupFlow, FakePermissions, FakeBackend) {
     flow.back()
     #expect(flow.edgeTarget == second.name && flow.edge == "right")
 }
+
+@MainActor @Test func acceptedPeerWithoutAddressCanDeferEdgeSetup() async {
+    let (flow, _, backend) = await atPairing()
+    flow.paired(name: "Desktop")
+    flow.setPeers([PeerInfo(name: "Desktop")])
+    #expect(!flow.canContinue && flow.canSkip)
+    flow.skip()
+    #expect(flow.step == .done && flow.pairedPeer == "Desktop")
+    #expect(backend.edges.isEmpty)
+}
