@@ -17,10 +17,12 @@ pub struct Env {
     pub features: watch::Receiver<Features>,
     /// True while the keyboard and mouse drive the receiving (Linux) machine.
     /// Both ends use this same meaning.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub remote_active: watch::Receiver<bool>,
     /// The clipboard history the clipboard channel records into.
     pub clips: Arc<Clips>,
     /// How the audio channels switch (`[audio]`), and where they report.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub audio: AudioEnv,
     /// Call state on this machine and on the peer.
     pub calls: crate::calls::Calls,
