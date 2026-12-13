@@ -58,6 +58,17 @@ pub(crate) fn encode(seq: u32, capture_us: u64, pcm: &[u8]) -> Vec<u8> {
     v
 }
 
+/// The routing switch is exactly one boolean byte. A malformed request
+/// must never move the receiving machine's audio.
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) fn parse_want(bytes: &[u8]) -> Option<bool> {
+    match bytes {
+        [0] => Some(false),
+        [1] => Some(true),
+        _ => None,
+    }
+}
+
 /// Registers the channel for this connection.
 #[cfg(target_os = "linux")]
 pub fn start(ctx: &Ctx, router: &mut Router, tasks: &mut Tasks) {
