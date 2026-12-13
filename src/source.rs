@@ -172,11 +172,13 @@ async fn connect_inner(ep: &quinn::Endpoint, cfg: &Config, peer: &Peer, env: Opt
     })
 }
 
+pub(crate) fn send_motion(conn: &quinn::Connection, m: &Motion) -> Result<()> {
+    link::send_datagram(conn, dgram::MOTION, &encode(m)?)
+}
+
 impl Session {
     pub fn motion(&self, m: &Motion) {
-        if let Ok(b) = encode(m) {
-            let _ = link::send_datagram(&self.conn, dgram::MOTION, &b);
-        }
+        let _ = send_motion(&self.conn, m);
     }
 
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

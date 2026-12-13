@@ -36,7 +36,7 @@ const CHUNK_BYTES: usize = 960;
 
 /// Splits a datagram payload into (seq, capture time, pcm bytes).
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
-fn parse(b: &[u8]) -> Option<(u32, u64, &[u8])> {
+pub(crate) fn parse(b: &[u8]) -> Option<(u32, u64, &[u8])> {
     if b.len() <= HEADER {
         return None;
     }
@@ -50,7 +50,7 @@ fn parse(b: &[u8]) -> Option<(u32, u64, &[u8])> {
 }
 
 #[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
-fn encode(seq: u32, capture_us: u64, pcm: &[u8]) -> Vec<u8> {
+pub(crate) fn encode(seq: u32, capture_us: u64, pcm: &[u8]) -> Vec<u8> {
     let mut v = Vec::with_capacity(HEADER + pcm.len());
     v.extend_from_slice(&seq.to_le_bytes());
     v.extend_from_slice(&capture_us.to_le_bytes());
