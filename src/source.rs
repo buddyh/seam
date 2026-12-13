@@ -15,7 +15,7 @@ use crate::features::{self, Ctx, Env};
 use crate::layout::{MonitorLayout, read_layout};
 use crate::link::{self, Router, Tasks};
 use crate::net::{self, Identity};
-use crate::proto::{Motion, Msg, PROTO_VERSION, dgram, encode, read_msg, stream, write_msg};
+use crate::proto::{Motion, Msg, PROTO_VERSION, dgram, read_msg, stream, write_msg};
 use crate::state::Daemon;
 
 const ACK_TIMEOUT: Duration = Duration::from_millis(500);
@@ -173,7 +173,10 @@ async fn connect_inner(ep: &quinn::Endpoint, cfg: &Config, peer: &Peer, env: Opt
 }
 
 pub(crate) fn send_motion(conn: &quinn::Connection, m: &Motion) -> Result<()> {
-    link::send_datagram(conn, dgram::MOTION, &encode(m)?)
+    // Two u64 varints (at most ten bytes each) and two f64 coordinates.
+    // Only the tagged datagram needs a heap allocation.
+    let mut buf = [0; 2 * 10 + 2 * 8];
+    link::send_datagram(conn, dgram::MOTION, postcard::to_slice(m, &mut buf)?)
 }
 
 impl Session {
@@ -531,7 +534,8 @@ mod mac {
         if let Some(r) = remote.take() {
             let point = at.unwrap_or_else(|| {
                 let layout = s.layout.borrow().clone();
-                let (rx, ry) = fallback_return_point(&cap.displays(), &layout, &r.entry, (r.x, r.y));
+                let (rx, ry) =
+                    cap.with_displays(|displays| fallback_return_point(displays, &layout, &r.entry, (r.x, r.y)));
                 CGPoint::new(rx, ry)
             });
             daemon.set_focus(&s.peer_name, false);
@@ -606,18 +610,22 @@ mod mac {
                         }
                         CapEvent::Motion { dx, dy } => {
                             let Some(r) = remote.as_mut() else { continue };
-                            let layout = s.layout.borrow().clone();
-                            let (peers, seams) = routing_rx.borrow().clone();
-                            if let Some((ret_x, ret_y)) = detect_return(
-                                &s.peer_name,
-                                &layout,
-                                &cap.displays(),
-                                &peers,
-                                &seams,
-                                &r.entry,
-                                (r.x, r.y),
-                                (dx, dy),
-                            ) {
+                            // Borrow the current snapshots for this event only. Release
+                            // both watches and the display lock before awaiting a leave.
+                            let back = cap.with_displays(|displays| {
+                                let routing = routing_rx.borrow();
+                                detect_return(
+                                    &s.peer_name,
+                                    &s.layout.borrow(),
+                                    displays,
+                                    &routing.0,
+                                    &routing.1,
+                                    &r.entry,
+                                    (r.x, r.y),
+                                    (dx, dy),
+                                )
+                            });
+                            if let Some((ret_x, ret_y)) = back {
                                 leave(cap, &mut s, &mut remote, Some(CGPoint::new(ret_x, ret_y)), "return edge", daemon).await?;
                                 continue;
                             }

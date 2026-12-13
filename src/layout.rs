@@ -701,7 +701,7 @@ pub fn detect_return(
 ) -> Option<(f64, f64)> {
     let nx = rx + dx;
     let ny = ry + dy;
-    let peer_seams: Vec<&SeamRule> = seams.iter().filter(|r| r.peer == peer).collect();
+    let peer_seams = seams.iter().filter(|r| r.peer == peer);
 
     // Determine which remote monitor (if any) the cursor currently sits on.
     let active_idx = display_at(&remote_layout.monitors, rx, ry);
@@ -733,18 +733,15 @@ pub fn detect_return(
         edge_order = [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right];
     }
 
-    if !peer_seams.is_empty() {
+    if peer_seams.clone().next().is_some() {
         let mut any_resolved = false;
         for ret_edge in edge_order {
             let mut matching: Vec<(&SeamRule, Monitor, Option<usize>)> = Vec::new();
-            for &rule in &peer_seams {
+            for rule in peer_seams.clone().filter(|r| r.effective_peer_edge() == ret_edge) {
                 let Some(rect) = resolve_remote_monitor(remote_layout, rule.peer_monitor.as_deref()) else {
                     continue;
                 };
                 any_resolved = true;
-                if rule.effective_peer_edge() != ret_edge {
-                    continue;
-                }
                 let mon_idx = canonical_remote_monitor(rule.peer_monitor.as_deref())
                     .and_then(|_| remote_layout.monitors.iter().position(|m| m.id == rect.id));
                 // For monitor-specific rules, the pointer must actually be on
