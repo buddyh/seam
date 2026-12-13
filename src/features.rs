@@ -12,7 +12,6 @@ use crate::link::{Router, Tasks};
 
 /// Daemon-wide state the channels read. It outlives any one connection.
 #[derive(Clone)]
-#[allow(dead_code)] // read by the channels as they land
 pub struct Env {
     /// Which channels are on. A channel must follow changes while it runs.
     pub features: watch::Receiver<Features>,
@@ -29,7 +28,7 @@ pub struct Env {
 
 impl Env {
     /// Fixed state for tools and tests that change nothing at runtime.
-    #[allow(dead_code)] // for channel tests
+    #[cfg(test)]
     pub fn fixed(features: Features, remote_active: bool) -> Self {
         Self {
             features: watch::channel(features).1,
@@ -43,7 +42,6 @@ impl Env {
 
 /// What a channel gets for one connection.
 #[derive(Clone)]
-#[allow(dead_code)] // read by the channels as they land
 pub struct Ctx {
     pub conn: quinn::Connection,
     /// The peer's name from its Hello.

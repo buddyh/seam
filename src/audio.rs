@@ -140,7 +140,7 @@ pub struct AudioEnv {
 
 impl AudioEnv {
     /// Fixed settings for tests.
-    #[allow(dead_code)] // for channel tests
+    #[cfg(test)]
     pub fn fixed(audio: Audio) -> Self {
         Self { settings: watch::channel(audio).1, routed: Arc::new(watch::channel(Routed::default()).0) }
     }
