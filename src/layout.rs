@@ -962,6 +962,23 @@ mod tests {
     }
 
     #[test]
+    fn legacy_return_requires_every_explicit_target_to_be_offline() {
+        let displays = mac_displays();
+        let peers = [peer("linux-box", Some(Edge::Right))];
+        let remote = linux_box_layout();
+        let mut missing = bottom_center_seam();
+        missing.peer_monitor = Some("missing".into());
+        missing.peer_edge = Some(Edge::Left);
+        let rules = [missing, bottom_center_seam()];
+        let entry = detect_crossing(&displays, &peers, &rules[1..], |_, _| true, (1920.0, 1599.5), (0.0, 4.0)).unwrap();
+        let push_left = |seams: &[SeamRule]| {
+            detect_return("linux-box", &remote, &displays, &peers, seams, &entry, (0.0, 500.0), (-5.0, 0.0))
+        };
+        assert!(push_left(&rules).is_none());
+        assert!(push_left(&rules[..1]).is_some());
+    }
+
+    #[test]
     fn legacy_peer_edge_preserved_when_no_seams_configured() {
         let displays = mac_displays();
         let peers = vec![peer("linux-box", Some(Edge::Right))];
