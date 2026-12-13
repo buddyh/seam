@@ -32,8 +32,30 @@ private struct Envelope: Decodable {
     var id: Int?
     var ok: Bool?
     var error: String?
-    var event: String?
+    var event: ControlEvent?
     var data: JSONValue?
+
+    private enum CodingKeys: CodingKey { case id, ok, error, event, data }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        // Decode pushes directly. Routing them through JSONValue used to
+        // parse, re-encode and parse the entire display layout on each tick.
+        if let name = try c.decodeIfPresent(String.self, forKey: .event) {
+            switch name {
+            case "status": event = .status(try c.decode(Status.self, forKey: .data))
+            case "pair": event = .pair(try c.decode(PairState.self, forKey: .data))
+            case "clip_history": event = .clipHistory(try c.decode(ClipHistory.self, forKey: .data))
+            case "audio": event = .audio(try c.decode(AudioState.self, forKey: .data))
+            default: break
+            }
+        } else {
+            id = try c.decodeIfPresent(Int.self, forKey: .id)
+            ok = try c.decodeIfPresent(Bool.self, forKey: .ok)
+            error = try c.decodeIfPresent(String.self, forKey: .error)
+            data = try c.decodeIfPresent(JSONValue.self, forKey: .data)
+        }
+    }
 }
 
 /// A connected Unix socket. The reader thread is the only thing that closes
@@ -202,20 +224,8 @@ public actor ControlClient {
     private func handle(_ line: String, on sock: ControlSocket) {
         guard let env = try? JSONDecoder().decode(Envelope.self, from: Data(line.utf8)) else { return }
         if let event = env.event {
-            guard socket != nil else { return }
-            if event == "status", let st = try? env.data?.decode(Status.self) {
-                continuation.yield(.status(st))
-            }
-            if event == "pair", let ps = try? env.data?.decode(PairState.self) {
-                continuation.yield(.pair(ps))
-            }
-            if event == "clip_history", let h = try? env.data?.decode(ClipHistory.self) {
-                continuation.yield(.clipHistory(h))
-            }
-            if event == "audio", let a = try? env.data?.decode(AudioState.self) {
-                continuation.yield(.audio(a))
-            }
-            return  // unknown events are ignored
+            if socket != nil { continuation.yield(event) }
+            return
         }
         guard let id = env.id else { return }
         if id == helloID {
