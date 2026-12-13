@@ -228,7 +228,7 @@ fn worker(
 }
 
 pub async fn run(ctx: Ctx, remote: watch::Receiver<bool>) {
-    let features = ctx.env.features.clone();
+    let mut features = ctx.env.features.clone();
     let audio = ctx.env.audio.settings.clone();
     let report = Report::mic(ctx.env.audio.routed.clone());
     let clock = Instant::now();
@@ -241,7 +241,8 @@ pub async fn run(ctx: Ctx, remote: watch::Receiver<bool>) {
         tick.tick().await;
         let mode = audio.borrow().mic_mode;
         let held = crate::audio::call_held(&audio.borrow(), &ctx.env.calls);
-        let out = follow.update(clock.elapsed(), mode, features.borrow().mic, *remote.borrow(), held);
+        let enabled = features.borrow().mic;
+        let out = follow.update(clock.elapsed(), mode, enabled, *remote.borrow(), held);
         if logged != Some(out.routed) {
             info!(?mode, routed = out.routed, "mic: routing");
             logged = Some(out.routed);
@@ -264,6 +265,14 @@ pub async fn run(ctx: Ctx, remote: watch::Receiver<bool>) {
         }
         if let Some(s) = &session {
             s.send.store(out.live, Ordering::Relaxed);
+        }
+        if !enabled {
+            // The session is closed. Resume with a fresh settle window,
+            // without replaying missed ticks or polling a disabled device.
+            if features.wait_for(|f| f.mic).await.is_err() {
+                return;
+            }
+            tick.reset_immediately();
         }
     }
 }

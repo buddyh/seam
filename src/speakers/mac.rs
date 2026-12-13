@@ -99,8 +99,10 @@ pub async fn run(ctx: Ctx, mut rx: mpsc::Receiver<Bytes>, mut remote: watch::Rec
     let lag_us = Arc::new(AtomicU64::new(0));
     let lag_task = {
         let lag_us = lag_us.clone();
+        let mut routed = ctx.env.audio.routed.subscribe();
         tokio::spawn(async move {
-            loop {
+            // A diagnostic for active playback must not wake an idle Mac.
+            while routed.wait_for(|r| r.speakers).await.is_ok() {
                 let t = tokio::time::Instant::now();
                 tokio::time::sleep(Duration::from_millis(5)).await;
                 let late = t.elapsed().saturating_sub(Duration::from_millis(5));
@@ -114,7 +116,7 @@ pub async fn run(ctx: Ctx, mut rx: mpsc::Receiver<Bytes>, mut remote: watch::Rec
     // auto: it follows focus).
     let (feat_now, audio_now, remote_now, calls) =
         (features.clone(), audio.clone(), remote.clone(), ctx.env.calls.clone());
-    let evaluate = move |follow: &mut Follow| {
+    let evaluate = |follow: &mut Follow| {
         let mode = audio_now.borrow().speakers_mode;
         let held = crate::audio::call_held(&audio_now.borrow(), &calls);
         follow.update(clock.elapsed(), mode, feat_now.borrow().speakers, *remote_now.borrow(), held).routed
@@ -135,6 +137,7 @@ pub async fn run(ctx: Ctx, mut rx: mpsc::Receiver<Bytes>, mut remote: watch::Rec
 
     let mut tick = tokio::time::interval(REPORT_EVERY);
     let mut policy = tokio::time::interval(Duration::from_millis(50));
+    policy.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     // The Linux box routes its audio here only while it hears this every second.
     let mut want_tick = tokio::time::interval(Duration::from_secs(1));
     let mut last = super::jitter::Stats::default();
@@ -143,6 +146,7 @@ pub async fn run(ctx: Ctx, mut rx: mpsc::Receiver<Bytes>, mut remote: watch::Rec
     // Longest wait between two datagrams since the last report.
     let (mut last_rx, mut max_gap) = (tokio::time::Instant::now(), Duration::ZERO);
     loop {
+        let auto = feat_now.borrow().speakers && audio_now.borrow().speakers_mode == crate::config::Mode::Auto;
         tokio::select! {
             b = rx.recv() => {
                 let Some(b) = b else { return };
@@ -176,7 +180,9 @@ pub async fn run(ctx: Ctx, mut rx: mpsc::Receiver<Bytes>, mut remote: watch::Rec
             r = features.changed() => if r.is_err() { return },
             r = audio.changed() => if r.is_err() { return },
             r = remote.changed() => if r.is_err() { return },
-            _ = policy.tick() => {}
+            // Settings and focus changes wake us directly. Only auto mode
+            // needs the timer to advance settle, hold and call state.
+            _ = policy.tick(), if auto => {}
             _ = want_tick.tick() => {
                 let on = play.load(Ordering::Relaxed);
                 let _ = send_datagram(&ctx.conn, dgram::SPEAKERS_WANT, &[u8::from(on)]);
