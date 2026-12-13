@@ -24,7 +24,7 @@ const ACK_TIMEOUT: Duration = Duration::from_millis(500);
 pub struct Session {
     pub conn: quinn::Connection,
     pub tx: quinn::SendStream,
-    pub incoming: mpsc::UnboundedReceiver<Msg>,
+    pub incoming: mpsc::Receiver<Result<Msg>>,
     pub width: f64,
     pub height: f64,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -92,7 +92,7 @@ pub async fn connect(ep: &quinn::Endpoint, cfg: &Config, peer: &Peer, env: Optio
 }
 
 async fn connect_inner(ep: &quinn::Endpoint, cfg: &Config, peer: &Peer, env: Option<&Env>) -> Result<Session> {
-    let addr = peer.addr.unwrap();
+    let addr = peer.addr.context("no dial address for the selected peer")?;
     let conn = ep.connect(addr, "seam")?.await.with_context(|| format!("connecting to {} at {addr}", peer.name))?;
     // The pin lets any paired key in; make sure it is the peer we dialled.
     if net::peer_fingerprint(&conn).is_none_or(|fp| !fp.eq_ignore_ascii_case(&peer.fingerprint)) {
@@ -116,23 +116,6 @@ async fn connect_inner(ep: &quinn::Endpoint, cfg: &Config, peer: &Peer, env: Opt
     let (width, height) = screen_dims(width_u32, height_u32);
     let (layout_tx, layout) = watch::channel(MonitorLayout::single(&name, width_u32, height_u32));
     let detailed_monitors = Arc::new(AtomicBool::new(false));
-    let (in_tx, incoming) = mpsc::unbounded_channel();
-    tokio::spawn(async move {
-        loop {
-            match read_msg(&mut rx).await {
-                Ok(Some(m)) => {
-                    if in_tx.send(m).is_err() {
-                        break;
-                    }
-                }
-                Ok(None) => break,
-                Err(e) => {
-                    tracing::warn!("control stream error: {e:#}");
-                    break;
-                }
-            }
-        }
-    });
     let mut router = Router::new();
     let mut monitor_streams = router.streams(stream::MONITORS);
     let mut tasks = match env {
@@ -155,6 +138,7 @@ async fn connect_inner(ep: &quinn::Endpoint, cfg: &Config, peer: &Peer, env: Opt
             }
         }));
     }
+    let incoming = tasks.control(rx);
     tasks.0.append(&mut router.start(&conn).0);
     info!(peer = %name, width, height, "connected");
     Ok(Session {
@@ -239,7 +223,8 @@ pub async fn run_headless(cfg: Config, id: Identity, daemon: std::sync::Arc<Daem
                 let why = loop {
                     tokio::select! {
                         m = s.incoming.recv() => match m {
-                            Some(Msg::Screen { width, height }) => {
+                            Some(Err(e)) => break format!("control stream error: {e:#}"),
+                            Some(Ok(Msg::Screen { width, height })) => {
                                 s.apply_legacy_screen(width, height);
                                 daemon.set_peer_monitors(&peer.fingerprint, s.layout.borrow().clone());
                             }
@@ -294,14 +279,16 @@ pub async fn send_test(cfg: Config, id: Identity, hold: Vec<u16>, hold_secs: u64
     let r = s.height / 4.0;
     write_msg(&mut s.tx, &Msg::Enter { epoch: 1, x: cx + r, y: cy }).await?;
     let ack = tokio::time::timeout(ACK_TIMEOUT * 4, async {
-        while let Some(m) = s.incoming.recv().await {
-            if matches!(m, Msg::Ack { .. }) {
-                return Some(m);
+        while let Some(m) = s.incoming.recv().await.transpose()? {
+            if matches!(m, Msg::Ack { epoch: 1 }) {
+                return Ok(Some(m));
             }
         }
-        None
+        Ok::<_, anyhow::Error>(None)
     })
-    .await;
+    .await
+    .context("timed out waiting for focus acknowledgement")??
+    .context("control stream closed before focus acknowledgement")?;
     info!(?ack, "enter answered");
     if !hold.is_empty() {
         return hold_keys(s, &hold, hold_secs).await;
@@ -340,7 +327,7 @@ async fn hold_keys(mut s: Session, keys: &[u16], secs: u64) -> Result<()> {
         tokio::select! {
             _ = &mut deadline => break,
             _ = beat.tick() => write_msg(&mut s.tx, &Msg::Heartbeat).await?,
-            m = s.incoming.recv() => match m {
+            m = s.incoming.recv() => match m.transpose()? {
                 Some(Msg::Heartbeat) => {}
                 Some(m @ Msg::TakeBack { .. }) => { info!(?m, "peer took focus back"); took_back = true; break }
                 Some(m) => info!(?m, "received"),
@@ -678,7 +665,7 @@ mod mac {
                     let why = cap.away.last_started().map_or("Mac away", Reason::label);
                     leave(cap, &mut s, &mut remote, None, why, daemon).await?
                 }
-                m = s.incoming.recv() => { last_rx = Instant::now(); match m {
+                m = s.incoming.recv() => { last_rx = Instant::now(); match m.transpose()? {
                     Some(Msg::Ack { epoch: e }) => {
                         if let Some(r) = remote.as_mut().filter(|r| r.epoch == e) {
                             r.acked = true;

@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{broadcast, watch};
 use tracing::{info, warn};
 
 use crate::config::Config;
@@ -279,18 +279,6 @@ async fn serve(sess: Sess<'_>) -> Result<()> {
     write_msg(&mut tx, &Msg::Screen { width: initial.width, height: initial.height }).await?;
     spawn_monitor_layout(conn, initial);
 
-    // Reading happens in its own task: read_msg is not cancel-safe, so it
-    // must never sit in a select! next to a timer.
-    let (msg_tx, mut msgs) = mpsc::unbounded_channel();
-    let reader = tokio::spawn(async move {
-        loop {
-            let r = read_msg(&mut rx).await;
-            let end = !matches!(r, Ok(Some(_)));
-            if msg_tx.send(r).is_err() || end {
-                break;
-            }
-        }
-    });
     let (remote_tx, remote_active) = watch::channel(false);
     let mut router = Router::new();
     let mut motions = router.datagrams(dgram::MOTION, 256);
@@ -307,6 +295,7 @@ async fn serve(sess: Sess<'_>) -> Result<()> {
     };
     let mut force_local = daemon.force_local_requests();
     let mut tasks = features::start(&ctx, &mut router);
+    let mut msgs = tasks.control(rx);
     tasks.0.append(&mut router.start(conn).0);
     {
         let (focus, emu) = (focus.clone(), emu.clone());
@@ -333,8 +322,8 @@ async fn serve(sess: Sess<'_>) -> Result<()> {
         tokio::select! {
             m = msgs.recv() => {
                 let m = match m {
-                    Some(Ok(Some(m))) => m,
-                    Some(Ok(None)) | None => break Ok(()),
+                    Some(Ok(m)) => m,
+                    None => break Ok(()),
                     Some(Err(e)) => break Err(e),
                 };
                 last_rx = Instant::now();
@@ -429,7 +418,6 @@ async fn serve(sess: Sess<'_>) -> Result<()> {
             }
         }
     };
-    reader.abort();
     remote_tx.send_replace(false);
     drop(tasks);
     result

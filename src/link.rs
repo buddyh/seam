@@ -4,6 +4,7 @@
 //! registered for its tag. Unknown tags are dropped, so a newer peer can add a
 //! channel without breaking an older one.
 
+use crate::proto::{Msg, read_msg};
 use anyhow::Result;
 use bytes::Bytes;
 use std::collections::HashMap;
@@ -29,7 +30,6 @@ impl Router {
     /// Datagrams with this tag, without the tag byte. When the channel falls
     /// `depth` behind, new datagrams are dropped: late real-time data is
     /// worthless, and the network task must never wait on a slow consumer.
-    #[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
     pub fn datagrams(&mut self, tag: u8, depth: usize) -> mpsc::Receiver<Bytes> {
         let (tx, rx) = mpsc::channel(depth);
         assert!(self.dgram.insert(tag, tx).is_none(), "datagram tag {tag} registered twice");
@@ -37,7 +37,6 @@ impl Router {
     }
 
     /// Unidirectional streams with this tag, positioned after the tag byte.
-    #[cfg_attr(not(test), allow(dead_code))] // first used by the clipboard
     pub fn streams(&mut self, tag: u8) -> mpsc::Receiver<quinn::RecvStream> {
         let (tx, rx) = mpsc::channel(8);
         assert!(self.uni.insert(tag, tx).is_none(), "stream tag {tag} registered twice");
@@ -104,7 +103,22 @@ impl Router {
 pub struct Tasks(pub Vec<JoinHandle<()>>);
 
 impl Tasks {
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    /// Frame reads are not cancel safe. Both session loops select on this
+    /// queue instead. Apply backpressure if a peer outruns the consumer and
+    /// abort the reader with the rest of the session, even on early errors.
+    pub fn control(&mut self, mut rx: quinn::RecvStream) -> mpsc::Receiver<Result<Msg>> {
+        let (tx, messages) = mpsc::channel(64);
+        self.push(tokio::spawn(async move {
+            while let Some(message) = read_msg(&mut rx).await.transpose() {
+                let failed = message.is_err();
+                if tx.send(message).await.is_err() || failed {
+                    break;
+                }
+            }
+        }));
+        messages
+    }
+
     pub fn push(&mut self, h: JoinHandle<()>) {
         self.0.push(h);
     }
@@ -129,7 +143,6 @@ pub fn send_datagram(conn: &quinn::Connection, tag: u8, payload: &[u8]) -> Resul
 }
 
 /// Opens a unidirectional stream for a channel and writes its tag.
-#[cfg_attr(not(test), allow(dead_code))]
 pub async fn open_stream(conn: &quinn::Connection, tag: u8) -> Result<quinn::SendStream> {
     let mut s = conn.open_uni().await?;
     s.write_all(&[tag]).await?;
