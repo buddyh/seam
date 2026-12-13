@@ -69,7 +69,7 @@ async fn measure() {
     let (features, rx) = watch::channel(Features { speakers: false, mic: false, clipboard: true });
     let (_focus, remote_active) = watch::channel(false);
     let (_settings, settings) = watch::channel(Default::default());
-    let mut env = Env::fixed(features.borrow().clone(), false);
+    let mut env = Env::fixed(*features.borrow(), false);
     env.features = rx;
     env.remote_active = remote_active;
     env.audio.settings = settings;
