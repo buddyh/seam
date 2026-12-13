@@ -158,3 +158,36 @@ private func statusName(_ e: ControlEvent?) -> String {
     guard case .audio(let ev) = await next(&it) else { Issue.record("expected an audio event"); return }
     #expect(ev.speakersMode == .auto)
 }
+
+@Test(arguments: ["rejected", "malformed", "silent"])
+func failedSubscriptionReconnects(_ failure: String) async throws {
+    let d = FakeDaemon()
+    defer { d.closeAll() }
+    let client = ControlClient(socketPath: d.path, requestTimeout: .milliseconds(500))
+    let runner = Task { await client.run() }
+    defer { runner.cancel() }
+    // Bound the wait for events even if a regression leaves the socket open.
+    let deadline = Task {
+        try await Task.sleep(for: .seconds(5))
+        runner.cancel()
+    }
+    defer { deadline.cancel() }
+    var it = client.events.makeAsyncIterator()
+    let fd = await d.accept()
+    _ = await d.readRequest(fd)
+    let sub = try #require(await d.readRequest(fd))
+    if failure == "rejected" {
+        d.send(fd, #"{"id":\#(sub.id),"ok":false,"error":"busy"}"# + "\n")
+    } else if failure == "malformed" {
+        d.send(fd, #"{"id":\#(sub.id),"ok":true,"data":[]}"# + "\n")
+    } else {
+        do { try await client.request("status"); Issue.record("command sent before subscription") }
+        catch ControlError.notConnected {}
+        catch { Issue.record("expected an immediate notConnected error, got \(error)") }
+    }
+    try #require(statusName(await next(&it)) == "disconnected")
+    let retry = await d.accept(timeoutMS: 3000)
+    try #require(retry >= 0)
+    await d.handshake(retry)
+    #expect(statusName(await next(&it)) == "connected:mac")
+}

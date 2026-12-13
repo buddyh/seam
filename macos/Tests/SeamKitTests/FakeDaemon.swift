@@ -35,8 +35,10 @@ final class FakeDaemon: @unchecked Sendable {
     }
 
     /// Waits until the client connects.
-    func accept() async -> Int32 {
+    func accept(timeoutMS: Int32 = -1) async -> Int32 {
         await offPool { [self] in
+            var pfd = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+            guard poll(&pfd, 1, timeoutMS) > 0 else { return -1 }
             let c = Foundation.accept(listener, nil, nil)
             lock.lock(); conns.append(c); lock.unlock()
             return c

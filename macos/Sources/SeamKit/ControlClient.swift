@@ -144,6 +144,7 @@ public actor ControlClient {
     private var pending: [Int: CheckedContinuation<JSONValue, Error>] = [:]
     private var helloID: Int?
     private var subscribeID: Int?
+    private var subscriptionTimeout: Task<Void, Never>?
     private var hello: Hello?
     private var announcedDown = false
 
@@ -174,14 +175,21 @@ public actor ControlClient {
     }
 
     private func session(_ sock: ControlSocket) async {
-        socket = sock
         hello = nil
         let lines = sock.lines()
         // Both are sent before any reply is read; replies are handled in the
         // read loop below, so `.connected` lands in order with later events.
-        helloID = await sendUntracked("hello")
-        subscribeID = await sendUntracked("subscribe")
-        for await line in lines { handle(line) }
+        helloID = await sendUntracked("hello", on: sock)
+        subscribeID = await sendUntracked("subscribe", on: sock)
+        // A listener can accept the socket and then never answer. Only make
+        // it available to commands after we have a usable subscription.
+        subscriptionTimeout = Task { [requestTimeout] in
+            do { try await Task.sleep(for: requestTimeout) } catch { return }
+            if !Task.isCancelled { sock.shutdownNow() }
+        }
+        for await line in lines { handle(line, on: sock) }
+        subscriptionTimeout?.cancel()
+        subscriptionTimeout = nil
         socket = nil
         helloID = nil
         subscribeID = nil
@@ -191,9 +199,10 @@ public actor ControlClient {
         announceDown()
     }
 
-    private func handle(_ line: String) {
+    private func handle(_ line: String, on sock: ControlSocket) {
         guard let env = try? JSONDecoder().decode(Envelope.self, from: Data(line.utf8)) else { return }
         if let event = env.event {
+            guard socket != nil else { return }
             if event == "status", let st = try? env.data?.decode(Status.self) {
                 continuation.yield(.status(st))
             }
@@ -214,10 +223,14 @@ public actor ControlClient {
             hello = try? env.data?.decode(Hello.self)
         } else if id == subscribeID {
             subscribeID = nil
-            if env.ok == true, let st = try? env.data?.decode(Status.self) {
-                announcedDown = false
-                continuation.yield(.connected(hello, st))
+            subscriptionTimeout?.cancel()
+            guard env.ok == true, let st = try? env.data?.decode(Status.self) else {
+                sock.shutdownNow()
+                return
             }
+            socket = sock
+            announcedDown = false
+            continuation.yield(.connected(hello, st))
         } else if let cont = pending.removeValue(forKey: id) {
             if env.ok == true {
                 cont.resume(returning: env.data ?? .null)
@@ -237,8 +250,7 @@ public actor ControlClient {
         return data
     }
 
-    private func sendUntracked(_ cmd: String) async -> Int? {
-        guard let sock = socket else { return nil }
+    private func sendUntracked(_ cmd: String, on sock: ControlSocket) async -> Int? {
         let id = nextID
         nextID += 1
         guard let data = try? encode(cmd, [:], id: id) else { return nil }
