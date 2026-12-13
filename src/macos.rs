@@ -541,9 +541,10 @@ impl Capture {
         self.routing.write().unwrap_or_else(std::sync::PoisonError::into_inner).ready_peer = peer;
     }
 
-    /// Snapshot of currently online Mac displays.
-    pub fn displays(&self) -> Vec<Monitor> {
-        self.routing.read().unwrap_or_else(std::sync::PoisonError::into_inner).displays.clone()
+    /// Read the online Mac displays without copying every display name on each motion.
+    pub fn with_displays<T>(&self, read: impl FnOnce(&[Monitor]) -> T) -> T {
+        let routing = self.routing.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        read(&routing.displays)
     }
 
     /// The session loop calls this regularly so the watchdog knows it lives.

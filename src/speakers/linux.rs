@@ -258,7 +258,7 @@ pub async fn run(ctx: Ctx, mut want_rx: mpsc::Receiver<Bytes>) {
         tokio::select! {
             r = features.changed() => if r.is_err() { break },
             b = want_rx.recv() => match b {
-                Some(b) => want = b.first().map(|v| (Instant::now(), *v == 1)),
+                Some(b) => want = super::parse_want(&b).map(|on| (Instant::now(), on)),
                 None => break,
             },
             _ = tick.tick() => {}

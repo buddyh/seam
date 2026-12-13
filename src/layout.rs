@@ -701,7 +701,16 @@ pub fn detect_return(
 ) -> Option<(f64, f64)> {
     let nx = rx + dx;
     let ny = ry + dy;
-    let peer_seams: Vec<&SeamRule> = seams.iter().filter(|r| r.peer == peer).collect();
+    // Resolve each target once, independently of motion direction. Even
+    // one connected target disables the legacy fallback on ALL edges.
+    let resolved: Vec<_> = seams
+        .iter()
+        .filter(|rule| rule.peer == peer)
+        .filter_map(|rule| {
+            let rect = resolve_remote_monitor(remote_layout, rule.peer_monitor.as_deref())?;
+            Some((rule, rect))
+        })
+        .collect();
 
     // Determine which remote monitor (if any) the cursor currently sits on.
     let active_idx = display_at(&remote_layout.monitors, rx, ry);
@@ -733,15 +742,10 @@ pub fn detect_return(
         edge_order = [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right];
     }
 
-    if !peer_seams.is_empty() {
-        let mut any_resolved = false;
+    if !resolved.is_empty() {
         for ret_edge in edge_order {
-            let mut matching: Vec<(&SeamRule, Monitor, Option<usize>)> = Vec::new();
-            for &rule in &peer_seams {
-                let Some(rect) = resolve_remote_monitor(remote_layout, rule.peer_monitor.as_deref()) else {
-                    continue;
-                };
-                any_resolved = true;
+            let mut matching = Vec::new();
+            for &(rule, ref rect) in &resolved {
                 if rule.effective_peer_edge() != ret_edge {
                     continue;
                 }
@@ -754,18 +758,17 @@ pub fn detect_return(
                 {
                     continue;
                 }
-                if crosses_rect_edge(&rect, mon_idx, ret_edge) {
-                    matching.push((rule, rect, mon_idx));
+                if crosses_rect_edge(rect, mon_idx, ret_edge) {
+                    matching.push((rule, rect));
                 }
             }
             matching.sort_by(|a, b| a.0.peer_start.partial_cmp(&b.0.peer_start).unwrap_or(std::cmp::Ordering::Equal));
-            for (pos, (rule, rect, _)) in matching.iter().enumerate() {
+            for (pos, (rule, rect)) in matching.iter().enumerate() {
                 let cx = nx.clamp(rect.x, rect.x + (rect.width - 1.0).max(0.0));
                 let cy = ny.clamp(rect.y, rect.y + (rect.height - 1.0).max(0.0));
                 let r_frac = rect.edge_fraction(ret_edge, cx, cy);
-                let has_touching_next = matching[pos + 1..]
-                    .iter()
-                    .any(|(other, _, _)| (other.peer_start - rule.peer_end).abs() <= SPAN_EPS);
+                let has_touching_next =
+                    matching[pos + 1..].iter().any(|(other, _)| (other.peer_start - rule.peer_end).abs() <= SPAN_EPS);
                 if span_contains(r_frac, rule.peer_start, rule.peer_end, has_touching_next) {
                     let t = ((r_frac - rule.peer_start) / (rule.peer_end - rule.peer_start)).clamp(0.0, 1.0);
                     return Some(local_return_point(
@@ -780,12 +783,7 @@ pub fn detect_return(
                 }
             }
         }
-        // Only stop here if at least one rule resolved on the current remote
-        // layout. If the target monitor disconnected mid-session, fall through
-        // to the entry fallback so the user can still edge-return home.
-        if any_resolved {
-            return None;
-        }
+        return None;
     }
 
     // Legacy / fallback return: use peer.edge if present, otherwise the entry
@@ -961,6 +959,23 @@ mod tests {
         assert!(
             detect_return("linux-box", &remote, &displays, &peers, &seams, &c, (500.0, 1079.0), (0.0, 5.0)).is_none()
         );
+    }
+
+    #[test]
+    fn legacy_return_requires_every_explicit_target_to_be_offline() {
+        let displays = mac_displays();
+        let peers = [peer("linux-box", Some(Edge::Right))];
+        let remote = linux_box_layout();
+        let mut missing = bottom_center_seam();
+        missing.peer_monitor = Some("missing".into());
+        missing.peer_edge = Some(Edge::Left);
+        let rules = [missing, bottom_center_seam()];
+        let entry = detect_crossing(&displays, &peers, &rules[1..], |_, _| true, (1920.0, 1599.5), (0.0, 4.0)).unwrap();
+        let push_left = |seams: &[SeamRule]| {
+            detect_return("linux-box", &remote, &displays, &peers, seams, &entry, (0.0, 500.0), (-5.0, 0.0))
+        };
+        assert!(push_left(&rules).is_none());
+        assert!(push_left(&rules[..1]).is_some());
     }
 
     #[test]

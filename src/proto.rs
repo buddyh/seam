@@ -12,7 +12,6 @@ pub const ALPN: &[u8] = b"seam/1";
 const MAX_FRAME: usize = 64 * 1024;
 
 /// First byte of every datagram.
-#[allow(dead_code)] // tags are claimed before their channels land
 pub mod dgram {
     pub const MOTION: u8 = 0;
     /// Receiving machine's audio, played on the Mac.
@@ -28,7 +27,6 @@ pub mod dgram {
 }
 
 /// First byte of every unidirectional stream.
-#[allow(dead_code)]
 pub mod stream {
     pub const CLIPBOARD: u8 = 1;
     /// Receiver's monitor layout snapshot (`layout::MonitorLayout`, postcard).
@@ -122,11 +120,11 @@ pub async fn write_msg<W: AsyncWriteExt + Unpin>(w: &mut W, msg: &Msg) -> Result
 /// Returns `None` on a clean end of stream.
 pub async fn read_msg<R: AsyncReadExt + Unpin>(r: &mut R) -> Result<Option<Msg>> {
     let mut len = [0u8; 4];
-    match r.read_exact(&mut len).await {
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(e) => return Err(e.into()),
+    let n = r.read(&mut len).await?;
+    if n == 0 {
+        return Ok(None);
     }
+    r.read_exact(&mut len[n..]).await.context("truncated frame length")?;
     let len = u32::from_be_bytes(len) as usize;
     if len > MAX_FRAME {
         bail!("frame of {len} bytes exceeds the {MAX_FRAME} byte limit");
@@ -160,6 +158,15 @@ mod tests {
             assert_eq!(read_msg(&mut r).await.unwrap().as_ref(), Some(m));
         }
         assert_eq!(read_msg(&mut r).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn only_eof_between_frames_is_clean() {
+        let mut frame = vec![];
+        write_msg(&mut frame, &Msg::Heartbeat).await.unwrap();
+        for n in 1..frame.len() {
+            assert!(read_msg(&mut &frame[..n]).await.is_err(), "truncated at byte {n}");
+        }
     }
 
     #[tokio::test]

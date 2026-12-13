@@ -27,6 +27,7 @@ use tokio::sync::watch;
 use super::Item;
 
 /// Items kept when the config does not say.
+#[cfg(test)]
 pub const DEFAULT_LIMIT: usize = crate::config::DEFAULT_CLIPBOARD_HISTORY;
 /// Largest `[clipboard] history` honoured. Keeps a `clip_history` reply small.
 pub const MAX_LIMIT: usize = 500;

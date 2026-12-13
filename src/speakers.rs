@@ -36,7 +36,7 @@ const CHUNK_BYTES: usize = 960;
 
 /// Splits a datagram payload into (seq, capture time, pcm bytes).
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
-fn parse(b: &[u8]) -> Option<(u32, u64, &[u8])> {
+pub(crate) fn parse(b: &[u8]) -> Option<(u32, u64, &[u8])> {
     if b.len() <= HEADER {
         return None;
     }
@@ -50,12 +50,23 @@ fn parse(b: &[u8]) -> Option<(u32, u64, &[u8])> {
 }
 
 #[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
-fn encode(seq: u32, capture_us: u64, pcm: &[u8]) -> Vec<u8> {
+pub(crate) fn encode(seq: u32, capture_us: u64, pcm: &[u8]) -> Vec<u8> {
     let mut v = Vec::with_capacity(HEADER + pcm.len());
     v.extend_from_slice(&seq.to_le_bytes());
     v.extend_from_slice(&capture_us.to_le_bytes());
     v.extend_from_slice(pcm);
     v
+}
+
+/// The routing switch is exactly one boolean byte. A malformed request
+/// must never move the receiving machine's audio.
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) fn parse_want(bytes: &[u8]) -> Option<bool> {
+    match bytes {
+        [0] => Some(false),
+        [1] => Some(true),
+        _ => None,
+    }
 }
 
 /// Registers the channel for this connection.
@@ -91,6 +102,18 @@ pub fn recover_stale() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn random_switch_bytes_cannot_enable_playback() {
+        use crate::fuzz::{ROUNDS, Rng};
+        let mut rng = Rng::new(23);
+        for _ in 0..ROUNDS {
+            for b in [rng.bytes(32), rng.mutate(&[1]), rng.mutate(&[0])] {
+                assert_eq!(parse_want(&b) == Some(true), b == [1]);
+                assert_eq!(parse_want(&b) == Some(false), b == [0]);
+            }
+        }
+    }
 
     #[test]
     fn random_datagrams_parse_or_are_refused() {

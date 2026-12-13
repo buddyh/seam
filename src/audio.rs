@@ -112,7 +112,9 @@ impl Follow {
         self.was_held = call_held;
         if !feature_on {
             // Turning a channel off closes it at once and restarts its settle.
-            self.remote_since = remote.then_some(now);
+            // Disabled channels can sleep until a settings change. Do not
+            // count that time toward settling after the switch comes back.
+            self.remote_since = None;
         }
         self.routed = decide(&Facts {
             mode,
@@ -138,7 +140,7 @@ pub struct AudioEnv {
 
 impl AudioEnv {
     /// Fixed settings for tests.
-    #[allow(dead_code)] // for channel tests
+    #[cfg(test)]
     pub fn fixed(audio: Audio) -> Self {
         Self { settings: watch::channel(audio).1, routed: Arc::new(watch::channel(Routed::default()).0) }
     }
@@ -277,7 +279,8 @@ mod tests {
         step(&mut f, 400, A, true, true, false);
         assert!(!step(&mut f, 401, A, false, true, false).routed);
         assert!(!step(&mut f, 500, A, true, true, false).routed, "settle again");
-        assert!(step(&mut f, 701, A, true, true, false).routed);
+        assert!(!step(&mut f, 799, A, true, true, false).routed);
+        assert!(step(&mut f, 800, A, true, true, false).routed);
     }
 
     #[test]

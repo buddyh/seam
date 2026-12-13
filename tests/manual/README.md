@@ -34,3 +34,30 @@ they are not part of `cargo test`. The recorded results are in
 
 The tests send Shift (42) and `a` (30) to the receiver. The probe holds
 keyboard focus, so the keys land there and not in another window.
+
+## Eight-hour transport soak
+
+From the Mac, run `python3 scripts/soak.py "$LINUX_HOST"` with LINUX_HOST
+set to the Linux SSH alias. Use `--seconds 65` for a smoke test. Both hosts
+need Python 3.10+, tar, Cargo, the normal build prerequisites, SSH key
+access and direct IPv4 UDP connectivity to the SSH server address. Keep
+both machines awake. The runner sends the committed Rust inputs at HEAD
+over SSH and builds them in fresh temporary directories. Uncommitted edits
+are excluded. The test exchanges throwaway certificate pins over SSH and
+binds an ephemeral UDP port. It never starts the installed daemon.
+
+The peers send heartbeats, synthetic motion and PCM and exchange text on
+in-memory boards. Only test processes are sampled. No capture, emulation,
+platform clipboard, audio routing or service management runs. Review the
+private log directory printed at startup under your home directory.
+Each SAMPLE row gives elapsed seconds, RSS in KiB, received motion packets,
+received audio packets and received clipboard items. The Mac sends motion,
+so its received motion count stays zero.
+
+Check both exit statuses through the runner, the two logs and stderr files.
+Every full minute must show progress on all expected channels. Compare
+steady-state RSS after warmup across the run, investigate sustained growth
+or repeated errors, and keep the revision and logs with the result. The
+runner flags stalls, test failures and error output. It reports RSS for
+review without assigning a leak threshold. A short smoke run does not
+establish eight-hour stability.

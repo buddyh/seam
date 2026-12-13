@@ -1,8 +1,8 @@
 # seam design (archival)
 
-> **Archival design note.** This document records the original architecture
-> exploration, prior-art comparison, and early decisions made when starting
-> `seam` (originally under the working name `lan-desk`). Parts of the current
+> **Archival design note.** Seam was formerly called `lan-desk`. This draft
+> and the [original research](research/) keep that name in historical examples.
+> Use `seam` for current commands and checkout paths. Parts of the current
 > implementation evolved past this draft (for example, `seam` ships a speakers
 > channel, clipboard history, call guard, 4-edge per-monitor `[[seams]]`, and
 > a native SwiftUI menu bar app). For current behavior, see
@@ -11,7 +11,6 @@
 > and [SECURITY.md](SECURITY.md).
 
 Date: 2026-12-01. Status: Archival / superseded by current docs.
-Name: seam (originally working name lan-desk).
 
 ## Decisions (2026-12-01)
 

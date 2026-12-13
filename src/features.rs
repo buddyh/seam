@@ -12,16 +12,17 @@ use crate::link::{Router, Tasks};
 
 /// Daemon-wide state the channels read. It outlives any one connection.
 #[derive(Clone)]
-#[allow(dead_code)] // read by the channels as they land
 pub struct Env {
     /// Which channels are on. A channel must follow changes while it runs.
     pub features: watch::Receiver<Features>,
     /// True while the keyboard and mouse drive the receiving (Linux) machine.
     /// Both ends use this same meaning.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub remote_active: watch::Receiver<bool>,
     /// The clipboard history the clipboard channel records into.
     pub clips: Arc<Clips>,
     /// How the audio channels switch (`[audio]`), and where they report.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub audio: AudioEnv,
     /// Call state on this machine and on the peer.
     pub calls: crate::calls::Calls,
@@ -29,7 +30,7 @@ pub struct Env {
 
 impl Env {
     /// Fixed state for tools and tests that change nothing at runtime.
-    #[allow(dead_code)] // for channel tests
+    #[cfg(test)]
     pub fn fixed(features: Features, remote_active: bool) -> Self {
         Self {
             features: watch::channel(features).1,
@@ -43,7 +44,6 @@ impl Env {
 
 /// What a channel gets for one connection.
 #[derive(Clone)]
-#[allow(dead_code)] // read by the channels as they land
 pub struct Ctx {
     pub conn: quinn::Connection,
     /// The peer's name from its Hello.
