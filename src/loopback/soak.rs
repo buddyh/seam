@@ -70,9 +70,9 @@ async fn traffic(conn: &quinn::Connection, server: bool, secs: u64) {
             _ = tick.tick() => {
                 seq += 1;
                 if server {
-                    link::send_datagram(conn, dgram::SPEAKERS, &speakers::encode(seq, 0,  &pcm)).unwrap();
+                    link::send_datagram(conn, dgram::SPEAKERS, &speakers::encode(seq, 0, &pcm)).unwrap();
                 } else {
-                    source::send_motion(conn, &Motion{epoch: 1,seq: seq.into(), x: 3.0, y: 4.0}).unwrap();
+                    source::send_motion(conn, &Motion { epoch: 1, seq: seq.into(), x: 3.0, y: 4.0 }).unwrap();
                     if seq.is_multiple_of(2) {
                         link::send_datagram(conn, dgram::MIC, &mic::encode_frame(seq / 2, seq.wrapping_mul(240), &pcm)).unwrap();
                     }
@@ -88,7 +88,7 @@ async fn traffic(conn: &quinn::Connection, server: bool, secs: u64) {
                 counts[1] += 1;
             }
             Some(item) = paste.recv() => {
-                assert!(matches!(item,Item::Text(t) if t.starts_with("sample ")));
+                assert!(matches!(item, Item::Text(t) if t.starts_with("sample ")));
                 counts[2] += 1;
             }
             _ = second.tick() => {
