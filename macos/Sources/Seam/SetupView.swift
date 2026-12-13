@@ -74,7 +74,9 @@ struct SetupView: View {
                     .disabled(pairingBusy)
             }
             Spacer()
-            if let err = flow.error {
+            if flow.step == .edge && !flow.busy && !flow.canContinue {
+                StatusLine(kind: .warn, text: "Peer unavailable. Go back to check pairing.")
+            } else if let err = flow.error {
                 Label(err, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.red).font(.callout).lineLimit(2)
             }
@@ -367,12 +369,8 @@ private struct EdgePage: View {
                 EdgeChoice(edge: "top", peer: peer, selected: flow.edge == "top") { flow.edge = "top" }
                 EdgeChoice(edge: "bottom", peer: peer, selected: flow.edge == "bottom") { flow.edge = "bottom" }
             }
-            if !flow.busy && !flow.canContinue {
-                StatusLine(kind: .warn, text: "This peer is no longer available. Go back to check the pairing.")
-            } else {
-                Text("You can fine-tune per-monitor edges and crossing segments later in Settings, Displays.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
+            Text("You can fine-tune per-monitor edges and crossing segments later in Settings, Displays.")
+                .font(.callout).foregroundStyle(.secondary)
         }
     }
 }
