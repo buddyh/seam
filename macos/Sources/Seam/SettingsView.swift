@@ -31,7 +31,7 @@ struct SettingsView: View {
             sidebar
             Divider()
             VStack(alignment: .leading, spacing: 0) {
-                Text(tab.title)
+                Text(tab == .audio ? "Audio & Call Guard" : tab.title)
                     .font(.title2.bold())
                     .accessibilityAddTraits(.isHeader)
                     .padding(.horizontal, 20)
@@ -59,6 +59,16 @@ struct SettingsView: View {
     private var sidebar: some View {
         VStack(spacing: 3) {
             ForEach(Tab.allCases) { item in
+                if item == .peers || item == .permissions {
+                    Text(item == .peers ? "Sharing" : "System")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, 10)
+                        .padding(.top, 14)
+                        .padding(.bottom, 3)
+                        .accessibilityAddTraits(.isHeader)
+                }
                 Button {
                     model.selectedSettingsTab = item.rawValue
                 } label: {
@@ -66,7 +76,7 @@ struct SettingsView: View {
                         Image(systemName: item.symbol)
                             .frame(width: 20)
                             .foregroundStyle(item == tab ? Color.accentColor : .secondary)
-                        Text(item.title)
+                        Text(item.title).fontWeight(item == tab ? .medium : .regular)
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 9)
@@ -119,6 +129,19 @@ private struct GeneralTab: View {
 
     var body: some View {
         Form {
+            if model.status?.peers.isEmpty == true {
+                Section {
+                    Button("Pair a Machine…") {
+                        model.selectedSettingsTab = "peers"
+                        model.pairing.sheetOpen = true
+                    }
+                    .disabled(model.setupVisible)
+                } header: {
+                    Text("Connect your first machine")
+                } footer: {
+                    formFooter("Start Seam on both machines, then compare the pairing codes.")
+                }
+            }
             Section {
                 Toggle("Start Seam at login", isOn: Binding(
                     get: { model.startsAtLogin },
@@ -136,8 +159,23 @@ private struct GeneralTab: View {
                     },
                     set: { model.shareInput = $0 }))
                     .disabled(model.inputForcedOff || model.usesExternalDaemon)
+                if model.waitingForAccessibility {
+                    Button("Review Permissions…") { model.selectedSettingsTab = "permissions" }
+                }
+            } header: {
+                Text("Keyboard and mouse")
             } footer: {
                 formFooter(inputNote)
+            }
+            Section {
+                LabeledContent("Take input back") {
+                    Text("Control + Option + Esc")
+                }
+                LabeledContent("Clipboard history") {
+                    Text(model.clipHotKeyActive ? "Control + Option + V" : "Shortcut unavailable")
+                }
+            } header: {
+                Text("Shortcuts")
             }
             if let error = model.commandErrors[.loginItem] {
                 CommandErrorLabel(message: error)

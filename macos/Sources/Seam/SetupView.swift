@@ -180,7 +180,7 @@ private struct WelcomePage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             PageHeader(symbol: "display.2", title: "Welcome to Seam",
-                       subtitle: "Use this Mac's keyboard and mouse on a Linux machine next to it. Push the pointer past the edge of the screen and it carries on over there.")
+                       subtitle: "Move the pointer across a screen edge to use this Mac’s keyboard and mouse on Linux. Press **Control + Option + Esc** to return to this Mac.")
             GroupBox {
                 VStack(alignment: .leading, spacing: 12) {
                     checklistRow("Allow Accessibility to share the keyboard and mouse", symbol: "hand.raised")
@@ -191,7 +191,7 @@ private struct WelcomePage: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8)
             }
-            Text("Install Seam on your Linux machine first. See the Linux install guide in the README.")
+            Text("Before pairing, install and start Seam on the Linux machine. You can skip pairing and finish later from the menu bar.")
                 .font(.callout).foregroundStyle(.secondary)
         }
     }
