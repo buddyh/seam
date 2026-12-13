@@ -134,3 +134,20 @@ private let audioJSON = """
     let flagged = Status(name: "mac", seamsDecodeError: "corrupt")
     #expect(flagged.seamsDecodeError == "corrupt")
 }
+
+@Test func peerDetailsSeparateLiveAndSavedAddresses() {
+    var peer = PeerInfo(name: "Desktop", connected: true, remoteAddr: "live")
+    #expect(peer.addressDescription == "live · Incoming only")
+    peer.addr = "saved"
+    #expect(peer.addressDescription == "live · Dial saved")
+    peer.connected = false
+    #expect(peer.addressDescription == "Dial saved")
+    peer.addr = nil
+    #expect(peer.addressDescription == "Incoming only")
+}
+
+@Test func peerEditsClearOnlyTheRequestedField() {
+    let peer = PeerInfo(name: "Desktop", addr: "saved", edge: "right")
+    #expect(peer.updateParams(address: "saved", edge: nil) == ["name": .string("Desktop"), "edge": .null])
+    #expect(peer.updateParams(address: nil, edge: "right") == ["name": .string("Desktop"), "addr": .null])
+}

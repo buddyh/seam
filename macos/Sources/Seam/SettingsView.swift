@@ -216,16 +216,23 @@ private struct PeersTab: View {
                                 onRemove: { removing = peer }
                             )
                         }
+                    } header: {
+                        Text("Paired machines")
+                    } footer: {
+                        formFooter("Choose a whole screen edge here. For part of an edge or multiple displays, use Displays.")
+                    }
+                    Section {
+                        Button("Arrange Displays…") { model.selectedSettingsTab = "displays" }
                     }
                 }
                 .formStyle(.grouped)
                 .scrollContentBackground(.hidden)
             } else {
                 ContentUnavailableView(
-                    model.connection == .connected ? "No peers" : model.summary,
+                    model.connection == .connected ? "Pair your first machine" : model.summary,
                     systemImage: "display.2",
                     description: Text(model.connection == .connected
-                                      ? "Pair a machine to share input, clipboard and audio."
+                                      ? "Start Seam on both machines. Choose Pair a Machine below and compare the six digits on both screens."
                                       : "Peers appear when the daemon is connected."))
             }
             Divider()
@@ -235,8 +242,11 @@ private struct PeersTab: View {
                 }
                 HStack {
                     Button("Pair a Machine…") { model.pairing.sheetOpen = true }
-                        .disabled(model.connection != .connected)
-                    if let notice = model.notice {
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.connection != .connected || model.setupVisible)
+                    if model.setupVisible {
+                        Text("Continue pairing in Set Up Seam.").font(.callout).foregroundStyle(.secondary)
+                    } else if let notice = model.notice {
                         Text(notice).font(.callout).foregroundStyle(.secondary)
                         Button("Restart Daemon") { model.restartDaemon() }
                             .disabled(model.usesExternalDaemon)
@@ -260,7 +270,7 @@ private struct PeersTab: View {
             get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { peer in
             Button("Remove", role: .destructive) { model.removePeer(peer.name) }
         } message: { _ in
-            Text("The machine will need to pair again before it can connect.")
+            Text("This also removes its display seams. To reconnect, pair this machine again.")
         }
     }
 }
@@ -280,8 +290,17 @@ private struct PeerRow: View {
                 .frame(width: 8, height: 8)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(peer.name).font(.headline).lineLimit(1)
-                Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                HStack(spacing: 8) {
+                    Text(peer.name).font(.headline).lineLimit(1).help(peer.name)
+                    Text(connectionLabel)
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                }
+                Text(peer.addressDescription)
+                    .font(.callout).foregroundStyle(.secondary)
+                    .lineLimit(2).truncationMode(.middle)
+                    .help(peer.addressDescription)
             }
             Spacer(minLength: 8)
             Group {
@@ -292,7 +311,7 @@ private struct PeerRow: View {
                     Picker("Edge", selection: Binding(
                         get: { peer.edge ?? "none" },
                         set: { onEdge($0 == "none" ? nil : $0) })) {
-                        if peer.edge == nil { Text("Not set").tag("none") }
+                        Text("Not set").tag("none")
                         Text("Left").tag("left")
                         Text("Right").tag("right")
                         Text("Top").tag("top")
@@ -317,11 +336,9 @@ private struct PeerRow: View {
         .padding(.vertical, 3)
     }
 
-    private var detail: String {
-        let address = peer.addr ?? "No dial address"
-        guard peer.connected else { return "Offline · \(address)" }
-        if let ms = peer.latencyMs { return "Connected · \(address) · \(ms) ms" }
-        return "Connected · \(address)"
+    private var connectionLabel: String {
+        guard peer.connected else { return "Offline" }
+        return peer.latencyMs.map { "Connected · \($0) ms" } ?? "Connected"
     }
 }
 
@@ -333,7 +350,7 @@ enum PeerAddress {
         guard let separator = value.lastIndex(of: ":") else { return false }
         let port = value[value.index(after: separator)...]
         guard !port.isEmpty, port.utf8.allSatisfy({ (48...57).contains($0) }),
-              UInt16(port) != nil else { return false }
+              let number = UInt16(port), number > 0 else { return false }
 
         let host = value[..<separator]
         if host.hasPrefix("["), host.hasSuffix("]") {
@@ -381,6 +398,10 @@ private struct EditPeerSheet: View {
 
     private var address: String { addr.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var valid: Bool { address.isEmpty || PeerAddress.isValid(address) }
+    private var samePeer: Bool {
+        model.status?.peers.contains { $0.name == peer.name && $0.fingerprint == peer.fingerprint } == true
+    }
+    private var changed: Bool { address != (peer.addr ?? "") || edge != (peer.edge ?? "none") }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -409,7 +430,11 @@ private struct EditPeerSheet: View {
 
             Divider()
             VStack(alignment: .leading, spacing: 10) {
-                if let error { CommandErrorLabel(message: error) }
+                if !samePeer {
+                    CommandErrorLabel(message: "This peer is no longer available. Close the editor and check Peers.")
+                } else if let error {
+                    CommandErrorLabel(message: error)
+                }
                 HStack {
                     Spacer()
                     Button("Cancel") { dismiss() }
@@ -418,7 +443,7 @@ private struct EditPeerSheet: View {
                     Button(saving ? "Saving…" : "Save", action: save)
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
-                        .disabled(!valid || saving)
+                        .disabled(!valid || !samePeer || !changed || saving)
                 }
             }
             .padding(.horizontal, 20)
@@ -429,13 +454,13 @@ private struct EditPeerSheet: View {
     }
 
     private func save() {
-        guard valid, !saving else { return }
+        guard valid, samePeer, changed, !saving else { return }
         saving = true
         error = nil
         Task {
             defer { saving = false }
             do {
-                try await model.updatePeer(peer.name, addr: address.isEmpty ? nil : address,
+                try await model.updatePeer(peer, addr: address.isEmpty ? nil : address,
                                            edge: edge == "none" ? nil : edge)
                 dismiss()
             } catch {
