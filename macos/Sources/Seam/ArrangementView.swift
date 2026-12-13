@@ -161,7 +161,7 @@ struct ArrangementTab: View {
                 }
 
                 Divider()
-                if let error = model.lastError {
+                if isDirty, let error = model.lastError {
                     CommandErrorLabel(message: error)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 20)
@@ -179,7 +179,7 @@ struct ArrangementTab: View {
             }
         }
         .onChange(of: model.status?.seams) { _, _ in
-            guard !saving, model.status != nil else { return }
+            guard !saving, !hasDecodeError, model.status != nil else { return }
             if !hasLoaded {
                 syncFromDaemon(force: true)
             } else if !isDirty {
@@ -189,7 +189,12 @@ struct ArrangementTab: View {
             }
         }
         .onChange(of: hasDecodeError) { _, unreadable in
-            if !unreadable && !saving && !isDirty { syncFromDaemon(force: true) }
+            guard !unreadable, !saving, model.status != nil else { return }
+            if isDirty {
+                externalConflict = !Self.rulesMatch(savedSeams, baseline)
+            } else {
+                syncFromDaemon(force: true)
+            }
         }
         .onChange(of: model.status?.displays) { _, _ in
             if !hasLoaded && model.status != nil {
@@ -497,7 +502,7 @@ struct ArrangementTab: View {
         HStack(spacing: 10) {
             footerLeadingStatus
             Spacer(minLength: 8)
-            if hasExternalConflict {
+            if hasExternalConflict && !hasDecodeError {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.caption)
@@ -523,7 +528,7 @@ struct ArrangementTab: View {
                     .help("Keep your current edits and re-enable Apply")
                 }
             }
-            if isDirty && !hasExternalConflict {
+            if isDirty && !hasExternalConflict && !hasDecodeError {
                 Button("Revert") {
                     syncFromDaemon(force: true)
                     saveNotice = nil
@@ -531,7 +536,8 @@ struct ArrangementTab: View {
                 }
                 .disabled(saving)
             }
-            Button(saving ? "Applying…" : model.lastError == nil ? "Apply" : "Try Again") {
+            let retry = isDirty && model.lastError != nil
+            Button(saving ? "Applying…" : (retry ? "Try Again" : "Apply")) {
                 applyDrafts()
             }
             .buttonStyle(.borderedProminent)
