@@ -102,7 +102,9 @@ struct ArrangementTab: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Drag a peer onto any Mac display edge, or drag the handles to size the crossing zone.")
+                        Text(drafts.isEmpty && !isLegacyMode
+                             ? "Add a seam to choose where the pointer crosses to another machine."
+                             : "Drag a machine to a Mac display edge. Drag the handles to resize the crossing.")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
@@ -143,6 +145,7 @@ struct ArrangementTab: View {
                                 peers: dialablePeers.isEmpty ? peers : dialablePeers,
                                 showDestinationSpan: $showDestinationSpan,
                                 canPromotePeer: canPromote,
+                                isDraft: !savedSeams.contains { $0.matchesRule(activeRule) },
                                 disabled: hasDecodeError,
                                 onPromotePeer: { promotePeerToPrimary(activeRule.peer, selectedRuleIndex: idx) },
                                 onRemove: { removeSeam(at: idx) },
@@ -158,6 +161,12 @@ struct ArrangementTab: View {
                 }
 
                 Divider()
+                if let error = model.lastError {
+                    CommandErrorLabel(message: error)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 8)
+                }
                 footerBar
             }
         }
@@ -178,6 +187,9 @@ struct ArrangementTab: View {
             } else {
                 externalConflict = !Self.rulesMatch(savedSeams, baseline)
             }
+        }
+        .onChange(of: hasDecodeError) { _, unreadable in
+            if !unreadable && !saving && !isDirty { syncFromDaemon(force: true) }
         }
         .onChange(of: model.status?.displays) { _, _ in
             if !hasLoaded && model.status != nil {
@@ -288,9 +300,9 @@ struct ArrangementTab: View {
                     .frame(width: 24)
                     .padding(.top, 1)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Whole-edge routing active")
+                    Text("Whole screen edges")
                         .font(.subheadline.weight(.semibold))
-                    Text("Using simple whole-edge settings from Peers. Drag a peer above or customize to configure per-monitor crossing zones.")
+                    Text("Choose a side in Peers. Customize a seam to limit crossing to part of one display.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -357,7 +369,7 @@ struct ArrangementTab: View {
     private var seamsSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 8) {
-                Text("Seams (\(drafts.count))")
+                Text("Crossing zones")
                     .font(.headline)
                 Spacer(minLength: 8)
                 Button {
@@ -420,6 +432,11 @@ struct ArrangementTab: View {
                 Text(title)
                     .font(.callout.weight(selected ? .medium : .regular))
                     .lineLimit(1)
+                    .truncationMode(.middle)
+                Text("\(startPct)–\(endPct)%")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
@@ -474,9 +491,6 @@ struct ArrangementTab: View {
                 }
             }
         }
-        if let err = model.lastError {
-            CommandErrorLabel(message: err)
-        }
     }
 
     private var footerBar: some View {
@@ -498,7 +512,7 @@ struct ArrangementTab: View {
                     }
                     .controlSize(.small)
                     .disabled(saving)
-                    Button("Dismiss") {
+                    Button("Keep My Edits") {
                         baseline = savedSeams
                         externalConflict = false
                     }
@@ -517,7 +531,7 @@ struct ArrangementTab: View {
                 }
                 .disabled(saving)
             }
-            Button(saving ? "Applying..." : "Apply") {
+            Button(saving ? "Applying…" : model.lastError == nil ? "Apply" : "Try Again") {
                 applyDrafts()
             }
             .buttonStyle(.borderedProminent)
@@ -545,7 +559,7 @@ struct ArrangementTab: View {
                 if saving {
                     ProgressView()
                         .controlSize(.mini)
-                    Text("Applying...")
+                    Text("Applying…")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                 } else if isDirty {
@@ -553,13 +567,13 @@ struct ArrangementTab: View {
                 } else if let notice = saveNotice {
                     statusPill(text: notice, color: .green)
                 } else {
-                    statusPill(text: "Live", color: .green)
+                    statusPill(text: drafts.isEmpty && !isLegacyMode ? "No seams" : "Saved", color: .secondary)
                 }
                 if !hasExternalConflict {
                     Text("·")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
-                    Text("Control+Option+Escape returns to Mac")
+                    Text("⌃⌥ Esc returns to this Mac")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -589,7 +603,7 @@ struct ArrangementTab: View {
     }
 
     private func syncFromDaemon(force: Bool) {
-        guard model.status != nil else { return }
+        guard model.status != nil, !hasDecodeError else { return }
         if force || !isDirty {
             drafts = savedSeams
             baseline = savedSeams
@@ -735,7 +749,7 @@ struct ArrangementTab: View {
                     } else if let idx = selectedIndex, !drafts.indices.contains(idx) {
                         selectedIndex = drafts.count - 1
                     }
-                    saveNotice = "Applied live"
+                    saveNotice = "Saved"
                 }
             }
         }
@@ -1793,6 +1807,7 @@ private struct SeamInspector: View {
     let peers: [PeerInfo]
     @Binding var showDestinationSpan: Bool
     let canPromotePeer: Bool
+    let isDraft: Bool
     let disabled: Bool
     let onPromotePeer: () -> Void
     let onRemove: () -> Void
@@ -1823,7 +1838,8 @@ private struct SeamInspector: View {
         if !ArrangementLayout.isRemoteMonitorOnline(rule.peerMonitor, in: selectedPeer) {
             return ("Peer display disconnected", .orange)
         }
-        return ("Active", .green)
+        if isDraft { return ("Unsaved", .orange) }
+        return (rule.status.label, rule.active ? .green : .secondary)
     }
 
     private var segmentReadout: String {
