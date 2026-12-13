@@ -126,3 +126,5 @@ async fn exercise() {
     assert!(replies.recv().await.unwrap().unwrap_err().to_string().contains("truncated"));
     assert!(replies.recv().await.is_none());
 }
+
+mod soak;

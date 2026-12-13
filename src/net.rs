@@ -374,14 +374,14 @@ pub mod testing {
         Identity { cert: ck.cert.der().clone(), key: PrivatePkcs8KeyDer::from(ck.signing_key.serialize_der()) }
     }
 
-    fn cfg(name: &str, peer: &Identity) -> Config {
+    pub fn cfg(name: &str, fingerprint: String) -> Config {
         Config {
             name: name.into(),
             listen: "127.0.0.1:0".parse().unwrap(),
             features: Default::default(),
             clipboard: Default::default(),
             audio: Default::default(),
-            peers: vec![Peer { name: "peer".into(), fingerprint: peer.fingerprint(), addr: None, edge: None }],
+            peers: vec![Peer { name: "peer".into(), fingerprint, addr: None, edge: None }],
             seams: vec![],
         }
     }
@@ -389,9 +389,9 @@ pub mod testing {
     /// Two paired endpoints on loopback, connected. Returns (dialer, listener).
     pub async fn connected_pair() -> (quinn::Connection, quinn::Connection) {
         let (a, b) = (ident(), ident());
-        let server = endpoint(&b, &cfg("b", &a), true).unwrap();
+        let server = endpoint(&b, &cfg("b", a.fingerprint()), true).unwrap();
         let addr = server.local_addr().unwrap();
-        let client = endpoint(&a, &cfg("a", &b), false).unwrap();
+        let client = endpoint(&a, &cfg("a", b.fingerprint()), false).unwrap();
         let (dial, accept) = tokio::join!(async { client.connect(addr, "seam").unwrap().await.unwrap() }, async {
             server.accept().await.unwrap().await.unwrap()
         });
