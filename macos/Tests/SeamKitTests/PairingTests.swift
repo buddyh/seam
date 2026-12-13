@@ -348,3 +348,15 @@ private let codeEvent = #"{"state":"code","mode":"dial","expires_in":120,"code":
     r.reply(reqID(request), "{}")
     await decline.value
 }
+
+@MainActor @Test func lateSnapshotCannotReopenAnEndedSession() async {
+    let r = Rig(); defer { r.stop() }
+    await r.connect()
+    let c = r.controller
+    c.apply(.connected(nil, Status(name: "Mac")))
+    let snapshot = await r.request()
+    c.apply(.pair(PairState(state: "cancelled")))
+    r.reply(reqID(snapshot), codeEvent)
+    try? await Task.sleep(for: .milliseconds(100))
+    #expect(c.phase == .idle && !c.sheetOpen)
+}

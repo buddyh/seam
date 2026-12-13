@@ -107,7 +107,11 @@ public final class PairController {
 
     public func apply(_ event: ControlEvent) {
         switch event {
-        case .pair(let st): apply(st)
+        case .pair(let st):
+            // Even a terminal event received while idle supersedes a pending
+            // snapshot of a session that has already ended.
+            if !phase.isBusy { revision &+= 1 }
+            apply(st)
         case .disconnected:
             revision &+= 1
             connectionLost()
