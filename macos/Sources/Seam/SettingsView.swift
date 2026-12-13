@@ -532,20 +532,20 @@ private struct AudioTab: View {
 
     private var audioForm: some View {
         Form {
-            if let audio = model.status?.audio {
+            if let status = model.status, let audio = status.audio {
                 let peer = model.connectedPeerName ?? "the remote machine"
                 Section {
                     Toggle("Play audio from \(peer) on this Mac", isOn: featureBinding("speakers"))
                     modePicker("Mode", selection: Binding(get: { audio.speakersMode },
                                                           set: { model.setAudio(speakers: $0) }))
-                    routingRow(audio.speakersRouted, activeText: "Playing on this Mac")
+                    routingRow(status, microphone: false, routed: audio.speakersRouted)
                 } header: {
-                    Text("Speakers")
+                    Label("Speakers", systemImage: "speaker.wave.2")
                 } footer: {
                     VStack(alignment: .leading) {
                         formFooter(audio.speakersMode == .manual
-                                   ? "When enabled, audio plays here while the peer is connected."
-                                   : "When enabled, audio plays here while the keyboard and mouse are on \(peer).")
+                                   ? "Manual keeps speakers routed here while sharing is on and the peer is connected."
+                                   : "Automatic follows the keyboard and mouse to \(peer).")
                         if let error = model.commandErrors[.feature("speakers")] {
                             CommandErrorLabel(message: error)
                                 .multilineTextAlignment(.leading)
@@ -556,14 +556,17 @@ private struct AudioTab: View {
                     Toggle("Use this Mac’s mic on \(peer)", isOn: featureBinding("mic"))
                     modePicker("Mode", selection: Binding(get: { audio.micMode },
                                                           set: { model.setAudio(mic: $0) }))
-                    routingRow(audio.micRouted, activeText: "Sending to \(peer)")
+                    routingRow(status, microphone: true, routed: audio.micRouted)
+                    if status.features["mic"] == true && model.microphone != .authorized && !model.usesExternalDaemon {
+                        Button("Review Microphone Access…") { model.selectedSettingsTab = "permissions" }
+                    }
                 } header: {
-                    Text("Microphone")
+                    Label("Microphone", systemImage: "mic")
                 } footer: {
                     VStack(alignment: .leading) {
                         formFooter(audio.micMode == .manual
-                                   ? "The microphone stays in use while sharing is enabled and the peer is connected."
-                                   : "When enabled, the microphone is shared while the keyboard and mouse are on \(peer).")
+                                   ? "Manual keeps the mic in use while sharing is on and the peer is connected."
+                                   : "Automatic shares the mic when you move to \(peer).")
                         if let error = model.commandErrors[.feature("mic")] {
                             CommandErrorLabel(message: error)
                                 .multilineTextAlignment(.leading)
@@ -575,8 +578,8 @@ private struct AudioTab: View {
                         get: { audio.callGuard },
                         set: { model.setAudio(callGuard: $0) })) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Hold while a call is active")
-                            Text("Keeps the current routing on either machine during a call in Automatic mode.")
+                            Text("Keep audio routes during calls")
+                            Text("Automatic routes stay on or off until the call ends on either machine.")
                                 .font(.callout).foregroundStyle(.secondary)
                         }
                     }
@@ -585,7 +588,7 @@ private struct AudioTab: View {
                         callRow(name, audio.peerCall)
                     }
                 } header: {
-                    Text("Calls")
+                    Label("Call Guard", systemImage: "phone")
                 }
             } else {
                 Section {
@@ -613,15 +616,16 @@ private struct AudioTab: View {
     private func modePicker(_ title: String, selection: Binding<AudioMode>) -> some View {
         Picker(title, selection: selection) {
             Text("Manual").tag(AudioMode.manual)
-            Text("Automatic (follow input)").tag(AudioMode.auto)
+            Text("Automatic").tag(AudioMode.auto)
         }
     }
 
-    private func routingRow(_ routed: Bool, activeText: String) -> some View {
-        LabeledContent("Routing") {
-            Label(routed ? activeText : (model.connectedPeerName == nil ? "No peer connected" : "Inactive"),
-                  systemImage: routed ? "checkmark.circle.fill" : "minus.circle")
-                .foregroundStyle(routed ? Color.green : .secondary)
+    private func routingRow(_ status: Status, microphone: Bool, routed: Bool) -> some View {
+        let active = routed && model.connectedPeerName != nil
+        return LabeledContent("Route") {
+            Label(status.audioRoute(microphone: microphone),
+                  systemImage: active ? "checkmark.circle.fill" : "minus.circle")
+                .foregroundStyle(active ? Color.green : .secondary)
         }
     }
 
