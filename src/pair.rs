@@ -69,7 +69,7 @@ async fn write_wire(tx: &mut quinn::SendStream, m: &Wire) -> Result<()> {
     Ok(())
 }
 
-async fn read_wire(rx: &mut quinn::RecvStream) -> Result<Wire> {
+async fn read_wire(rx: &mut (impl tokio::io::AsyncReadExt + Unpin)) -> Result<Wire> {
     let mut len = [0u8; 4];
     rx.read_exact(&mut len).await.context("connection ended")?;
     let len = u32::from_be_bytes(len) as usize;
