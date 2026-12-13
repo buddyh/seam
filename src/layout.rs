@@ -701,7 +701,16 @@ pub fn detect_return(
 ) -> Option<(f64, f64)> {
     let nx = rx + dx;
     let ny = ry + dy;
-    let peer_seams = seams.iter().filter(|r| r.peer == peer);
+    // Resolve each target once, independently of motion direction. Even
+    // one connected target disables the legacy fallback on ALL edges.
+    let resolved: Vec<_> = seams
+        .iter()
+        .filter(|rule| rule.peer == peer)
+        .filter_map(|rule| {
+            let rect = resolve_remote_monitor(remote_layout, rule.peer_monitor.as_deref())?;
+            Some((rule, rect))
+        })
+        .collect();
 
     // Determine which remote monitor (if any) the cursor currently sits on.
     let active_idx = display_at(&remote_layout.monitors, rx, ry);
@@ -733,15 +742,13 @@ pub fn detect_return(
         edge_order = [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right];
     }
 
-    if peer_seams.clone().next().is_some() {
-        let mut any_resolved = false;
+    if !resolved.is_empty() {
         for ret_edge in edge_order {
-            let mut matching: Vec<(&SeamRule, Monitor, Option<usize>)> = Vec::new();
-            for rule in peer_seams.clone().filter(|r| r.effective_peer_edge() == ret_edge) {
-                let Some(rect) = resolve_remote_monitor(remote_layout, rule.peer_monitor.as_deref()) else {
+            let mut matching = Vec::new();
+            for &(rule, ref rect) in &resolved {
+                if rule.effective_peer_edge() != ret_edge {
                     continue;
-                };
-                any_resolved = true;
+                }
                 let mon_idx = canonical_remote_monitor(rule.peer_monitor.as_deref())
                     .and_then(|_| remote_layout.monitors.iter().position(|m| m.id == rect.id));
                 // For monitor-specific rules, the pointer must actually be on
@@ -751,18 +758,17 @@ pub fn detect_return(
                 {
                     continue;
                 }
-                if crosses_rect_edge(&rect, mon_idx, ret_edge) {
-                    matching.push((rule, rect, mon_idx));
+                if crosses_rect_edge(rect, mon_idx, ret_edge) {
+                    matching.push((rule, rect));
                 }
             }
             matching.sort_by(|a, b| a.0.peer_start.partial_cmp(&b.0.peer_start).unwrap_or(std::cmp::Ordering::Equal));
-            for (pos, (rule, rect, _)) in matching.iter().enumerate() {
+            for (pos, (rule, rect)) in matching.iter().enumerate() {
                 let cx = nx.clamp(rect.x, rect.x + (rect.width - 1.0).max(0.0));
                 let cy = ny.clamp(rect.y, rect.y + (rect.height - 1.0).max(0.0));
                 let r_frac = rect.edge_fraction(ret_edge, cx, cy);
-                let has_touching_next = matching[pos + 1..]
-                    .iter()
-                    .any(|(other, _, _)| (other.peer_start - rule.peer_end).abs() <= SPAN_EPS);
+                let has_touching_next =
+                    matching[pos + 1..].iter().any(|(other, _)| (other.peer_start - rule.peer_end).abs() <= SPAN_EPS);
                 if span_contains(r_frac, rule.peer_start, rule.peer_end, has_touching_next) {
                     let t = ((r_frac - rule.peer_start) / (rule.peer_end - rule.peer_start)).clamp(0.0, 1.0);
                     return Some(local_return_point(
@@ -777,12 +783,7 @@ pub fn detect_return(
                 }
             }
         }
-        // Only stop here if at least one rule resolved on the current remote
-        // layout. If the target monitor disconnected mid-session, fall through
-        // to the entry fallback so the user can still edge-return home.
-        if any_resolved {
-            return None;
-        }
+        return None;
     }
 
     // Legacy / fallback return: use peer.edge if present, otherwise the entry
