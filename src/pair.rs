@@ -1174,8 +1174,8 @@ pub(crate) mod tests {
 
     /// Hostile pairing messages never panic the decoder, and any name a
     /// peer announces cleans to a short, printable, stable label.
-    #[test]
-    fn random_wire_bytes_and_names_are_handled() {
+    #[tokio::test]
+    async fn random_wire_bytes_and_names_are_handled() {
         use crate::fuzz::{ROUNDS, Rng};
         let valid: Vec<Vec<u8>> = [
             Wire::Commit { name: "mac".into(), commit: [3; 32] },
@@ -1190,8 +1190,12 @@ pub(crate) mod tests {
         for _ in 0..ROUNDS {
             let pick = rng.below(valid.len());
             let near = rng.mutate(&valid[pick]);
-            let _ = postcard::from_bytes::<Wire>(&near);
-            let _ = postcard::from_bytes::<Wire>(&rng.bytes(80));
+            for body in [near, rng.bytes(80)] {
+                let mut frame = (body.len() as u32).to_be_bytes().to_vec();
+                frame.extend_from_slice(&body);
+                let _ = read_wire(&mut frame.as_slice()).await;
+                let _ = read_wire(&mut rng.mutate(&frame).as_slice()).await;
+            }
             // Names: random bytes as lossy UTF-8, plus random code points.
             let mut name = String::from_utf8_lossy(&rng.bytes(300)).into_owned();
             for _ in 0..rng.below(20) {

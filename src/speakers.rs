@@ -104,6 +104,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn random_switch_bytes_cannot_enable_playback() {
+        use crate::fuzz::{ROUNDS, Rng};
+        let mut rng = Rng::new(23);
+        for _ in 0..ROUNDS {
+            for b in [rng.bytes(32), rng.mutate(&[1]), rng.mutate(&[0])] {
+                assert_eq!(parse_want(&b) == Some(true), b == [1]);
+                assert_eq!(parse_want(&b) == Some(false), b == [0]);
+            }
+        }
+    }
+
+    #[test]
     fn random_datagrams_parse_or_are_refused() {
         use crate::fuzz::{ROUNDS, Rng};
         let valid = encode(41, 1_700_000_000_123_456, &[7u8; CHUNK_BYTES]);

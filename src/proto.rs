@@ -161,6 +161,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_eof_between_frames_is_clean() {
+        let mut frame = vec![];
+        write_msg(&mut frame, &Msg::Heartbeat).await.unwrap();
+        for n in 1..frame.len() {
+            assert!(read_msg(&mut &frame[..n]).await.is_err(), "truncated at byte {n}");
+        }
+    }
+
+    #[tokio::test]
     async fn oversized_frame_is_rejected() {
         let mut buf = ((MAX_FRAME + 1) as u32).to_be_bytes().to_vec();
         buf.extend(std::iter::repeat_n(0u8, 8));
