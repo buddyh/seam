@@ -9,8 +9,8 @@ The off request still goes out every second.
 ## Results
 
 Measured on Apple silicon with Rust 1.95.0 in release mode, December 2026.
-Each cell is the median of five runs, alternating baseline (44a5c22) and
-updated code (c9dc53d) on the same Mac. CPU is a percentage of one core.
+Each cell is the median of five runs, alternating baseline (2a5e8e8) and
+updated code (c1ebd17) on the same Mac. CPU is a percentage of one core.
 RSS is the resident size at the end of the phase. Both peers, the Tokio
 runtime and the generator run in one test process.
 
