@@ -675,8 +675,16 @@ mod tests {
             sa.copy.send(Item::Png(fake_png(n << 16))).unwrap();
         }
         sa.copy.send(Item::Png(last.clone())).unwrap();
+        // About 6 MiB crosses loopback QUIC here, which can take longer than
+        // `settle` in a debug build. Wait for the newest image, with a limit.
+        let want = Item::Png(last);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while sb.written.lock().unwrap().last() != Some(&want) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // Then give a late, older image the time to land after it.
         settle().await;
-        assert_eq!(sb.written.lock().unwrap().last(), Some(&Item::Png(last)));
+        assert_eq!(sb.written.lock().unwrap().last(), Some(&want));
     }
 
     #[test]
