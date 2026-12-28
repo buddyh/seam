@@ -243,7 +243,35 @@ private func atPairing() async -> (SetupFlow, FakePermissions, FakeBackend) {
     let (flow, _, backend) = await atPairing()
     flow.skip()
     #expect(flow.step == .done && flow.skipped.contains(.pairing))
+    #expect(flow.completion(status: Status(name: "Mac")) == .unpaired)
+    #expect(flow.completion(status: nil) == .disconnected)
     #expect(flow.edgeTarget == nil && backend.edges.isEmpty)
+}
+
+@MainActor @Test func readinessRequiresALiveRouteToTheSameMachine() async {
+    let (flow, _, _) = await atPairing()
+    let peer = PeerInfo(name: "Desk", fingerprint: "one", addr: "192.0.2.1:7461", edge: "left")
+    var status = Status(name: "Mac", peers: [peer])
+    flow.setPeers(status.peers)
+    await flow.next()
+    await flow.next()
+    #expect(flow.completion(status: status) == .offline)
+    status.peers[0].connected = true
+    status.input = false
+    #expect(flow.completion(status: status) == .inputOff)
+    status.input = true
+    status.secureInput.active = true
+    #expect(flow.completion(status: status) == .paused)
+    status.secureInput.active = false
+    #expect(flow.completion(status: status) == .ready)
+    status.seams = [SeamRuleInfo(monitor: "main", edge: .right, peer: "Desk")]
+    #expect(flow.completion(status: status) == .checkDisplays)
+    status.seams[0].active = true
+    #expect(flow.completion(status: status) == .ready)
+    status.seamsDecodeError = "Unreadable rules"
+    #expect(flow.completion(status: status) == .checkDisplays)
+    status.peers[0].fingerprint = "different"
+    #expect(flow.completion(status: status) == .unpaired)
 }
 
 @MainActor @Test func aRerunUsesTheExistingPeerForTheEdge() async {
@@ -314,5 +342,6 @@ private func atPairing() async -> (SetupFlow, FakePermissions, FakeBackend) {
     #expect(!flow.canContinue && flow.canSkip)
     flow.skip()
     #expect(flow.step == .done && flow.pairedPeer == "Desktop")
+    #expect(flow.completion(status: Status(name: "Mac", peers: flow.knownPeers)) == .missingAddress)
     #expect(backend.edges.isEmpty)
 }

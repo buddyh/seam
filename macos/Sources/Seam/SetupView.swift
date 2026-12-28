@@ -20,7 +20,7 @@ struct SetupView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            StepBar(current: flow.step)
+            StepBar(current: flow.step, skipped: flow.skipped)
                 .padding(.horizontal, 24).padding(.top, 18).padding(.bottom, 14)
             Divider()
             ScrollView {
@@ -112,13 +112,18 @@ struct SetupView: View {
 
 private struct StepBar: View {
     let current: SetupStep
+    let skipped: Set<SetupStep>
+
+    private func wasSkipped(_ step: SetupStep) -> Bool {
+        step < current && (skipped.contains(step) || (step == .edge && skipped.contains(.pairing)))
+    }
 
     var body: some View {
         HStack(spacing: 6) {
             ForEach(SetupStep.allCases, id: \.self) { step in
                 HStack(spacing: 5) {
                     Image(systemName: icon(step))
-                        .foregroundStyle(step <= current ? Color.accentColor : Color.secondary)
+                        .foregroundStyle(step <= current && !wasSkipped(step) ? Color.accentColor : Color.secondary)
                     Text(step.title)
                         .font(.callout.weight(step == current ? .semibold : .regular))
                         .foregroundStyle(step == current ? .primary : .secondary)
@@ -135,6 +140,7 @@ private struct StepBar: View {
     }
 
     private func icon(_ step: SetupStep) -> String {
+        if wasSkipped(step) { return "minus.circle" }
         if step < current { return "checkmark.circle.fill" }
         return step == current ? "circle.inset.filled" : "circle"
     }
@@ -452,30 +458,61 @@ private struct EdgeChoice: View {
 private struct DonePage: View {
     let model: AppModel
     private var flow: SetupFlow { model.setup }
+    private var completion: SetupFlow.Completion { flow.completion(status: model.status) }
+
+    private var header: PageHeader {
+        let name = flow.edgeTarget ?? "Linux"
+        switch completion {
+        case .disconnected:
+            return PageHeader(symbol: "clock", title: "Waiting for Seam",
+                              subtitle: "Check the menu bar. If Seam stays offline, open Settings, About to check the helper.")
+        case .unpaired:
+            return PageHeader(symbol: "link", title: "Pair When You’re Ready",
+                              subtitle: "On Linux, run `seam pair --accept`. Then choose **Pair a Machine** in the Mac menu bar and compare the codes.")
+        case .missingAddress:
+            return PageHeader(symbol: "network", title: "Add the Linux Address",
+                              subtitle: "In Settings, Peers, edit \(name) and add its IP address and port. Then choose a screen edge.")
+        case .offline:
+            return PageHeader(symbol: "wifi.exclamationmark", title: "Waiting for \(name)",
+                              subtitle: "Make sure Seam is running on Linux. Check the address in Settings, Peers if it stays offline.")
+        case .inputOff:
+            return PageHeader(symbol: "keyboard", title: "Input Sharing Is Off",
+                              subtitle: "You can use clipboard and audio sharing while your keyboard and mouse stay on this Mac.")
+        case .paused:
+            return PageHeader(symbol: "lock", title: "Input Sharing Is Paused",
+                              subtitle: "Leave the secure field on this Mac, then try crossing again.")
+        case .checkDisplays:
+            return PageHeader(symbol: "display.2", title: "Check Your Displays",
+                              subtitle: "Open Settings, Displays to choose where the pointer should cross to \(name).")
+        case .ready:
+            return PageHeader(symbol: "checkmark.seal", title: "Ready to Cross",
+                              subtitle: "Move the pointer across the screen edge to use your keyboard and mouse on \(name). Press **Control + Option + Esc** to come back.")
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            PageHeader(symbol: "checkmark.seal", title: "Seam Is Set Up",
-                       subtitle: "Seam runs from the menu bar. With input sharing on, push the pointer past the edge to switch machines. Press Control-Option-Escape to bring it back.")
+            header
             GroupBox {
                 VStack(alignment: .leading, spacing: 10) {
                     if model.waitingForAccessibility {
                         StatusLine(kind: .warn, text: model.accessibilityFallbackMessage)
-                    } else {
-                        StatusLine(kind: model.status?.input == true ? .good : .neutral,
-                                   text: model.status?.input == true ? "Keyboard and mouse sharing on" : "Keyboard and mouse stay on this Mac")
+                    } else if let status = model.status {
+                        StatusLine(kind: completion == .ready ? .good : .neutral,
+                                   text: status.input ? "Keyboard and mouse sharing enabled" : "Keyboard and mouse stay on this Mac")
                     }
                     if let mic = model.status?.features["mic"] {
                         StatusLine(kind: mic ? .good : .neutral, text: mic ? "Microphone sharing on" : "Microphone sharing off")
                     } else {
                         StatusLine(kind: .neutral, text: "Microphone sharing status unavailable")
                     }
-                    if let peer = flow.pairedPeer ?? flow.edgeTarget {
-                        StatusLine(kind: .good, text: "Paired with \(peer)")
-                    } else {
-                        StatusLine(kind: .warn, text: "Not paired yet: use Set Up Seam or Settings, Peers")
+                    if completion == .unpaired {
+                        StatusLine(kind: .neutral, text: "No machine selected")
+                    } else if completion != .disconnected, let peer = flow.edgeTarget {
+                        StatusLine(kind: completion == .offline ? .warn : .good, text: "Paired with \(peer)")
                     }
-                    if let edge = flow.savedEdge {
+                    if let edge = flow.savedEdge, completion != .unpaired, completion != .disconnected,
+                       model.status?.seams.contains(where: { $0.peer == flow.edgeTarget }) == false {
                         let desc = switch edge {
                         case "left": "left of this Mac"
                         case "right": "right of this Mac"
@@ -483,14 +520,13 @@ private struct DonePage: View {
                         case "bottom": "below this Mac"
                         default: edge
                         }
-                        StatusLine(kind: .good, text: "Screen edge: \(desc)"
-                                   + (flow.restartRequired ? " (Seam restarted to apply it)" : ""))
+                        StatusLine(kind: .neutral, text: "Saved edge: \(desc)")
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(6)
             }
-            Text("Open this again any time from the menu bar: Set Up Seam.")
+            Text("Choose Set Up Seam in the menu bar to revisit these choices.")
                 .font(.callout).foregroundStyle(.secondary)
         }
     }

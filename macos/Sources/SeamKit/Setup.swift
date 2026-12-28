@@ -116,6 +116,26 @@ public final class SetupFlow {
     /// The steps this run shows, for the progress row.
     public var steps: [SetupStep] { SetupStep.allCases }
 
+    /// Pairing can finish before a usable crossing exists.
+    public enum Completion: Equatable, Sendable {
+        case disconnected, unpaired, missingAddress, offline, inputOff, paused, checkDisplays, ready
+    }
+
+    /// Re-evaluate while the helper or a display is reconnecting.
+    public func completion(status: Status?) -> Completion {
+        guard let status else { return .disconnected }
+        guard let name = edgeTarget,
+              let peer = status.peers.first(where: { $0.name == name }),
+              edgePeer == nil || peer.fingerprint == edgePeer?.fingerprint else { return .unpaired }
+        guard peer.addr != nil else { return .missingAddress }
+        guard peer.connected else { return .offline }
+        guard status.input else { return .inputOff }
+        guard !status.secureInput.active else { return .paused }
+        let zones = status.seams.filter { $0.peer == name }
+        let usable = zones.isEmpty ? peer.edge.flatMap(SeamEdge.init(rawValue:)) != nil : zones.contains(where: \.active)
+        return usable && status.seamsDecodeError == nil ? .ready : .checkDisplays
+    }
+
     // MARK: inputs
 
     public func setMicStatus(_ enabled: Bool) {
