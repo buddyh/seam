@@ -129,7 +129,15 @@ private struct GeneralTab: View {
 
     var body: some View {
         Form {
-            if model.status?.peers.isEmpty == true {
+            if model.connection == .disconnected {
+                Section {
+                    Button("Check Connection…") { model.selectedSettingsTab = "about" }
+                } header: {
+                    Text(model.summary)
+                } footer: {
+                    formFooter("Sharing controls are unavailable until Seam reconnects. See About for the helper status and log.")
+                }
+            } else if model.status?.peers.isEmpty == true {
                 Section {
                     Button("Pair a Machine…") {
                         model.selectedSettingsTab = "peers"
@@ -139,7 +147,7 @@ private struct GeneralTab: View {
                 } header: {
                     Text("Connect your first machine")
                 } footer: {
-                    formFooter("Start Seam on both machines, then compare the pairing codes.")
+                    formFooter("Run seam pair --accept on Linux, then compare the codes on both screens.")
                 }
             }
             Section {
@@ -472,6 +480,23 @@ private struct EditPeerSheet: View {
 
 // MARK: Features
 
+/// Local status reports the Mac's choice only. Linux requires its own opt-in.
+struct LinuxMicHelp: View {
+    var body: some View {
+        DisclosureGroup("Also enable the microphone on Linux") {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("With Seam running, run this once in a Linux terminal. Choose “Seam mic” as your input there.")
+                Text(verbatim: #"seam ctl '{"cmd":"set_feature","feature":"mic","enabled":true}'"#)
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.callout)
+    }
+}
+
 private struct FeaturesTab: View {
     let model: AppModel
     private static let labels: [(key: String, title: String, note: String)] = [
@@ -488,6 +513,9 @@ private struct FeaturesTab: View {
                         get: { model.status?.features[item.key] ?? false },
                         set: { model.setFeature(item.key, enabled: $0) }))
                         .disabled(model.status == nil)
+                    if item.key == "mic", model.status?.features["mic"] == true {
+                        LinuxMicHelp()
+                    }
                 } footer: {
                     if let error = model.commandErrors[.feature(item.key)] {
                         CommandErrorLabel(message: error)
@@ -560,6 +588,7 @@ private struct AudioTab: View {
                     if status.features["mic"] == true && model.microphone != .authorized && !model.usesExternalDaemon {
                         Button("Review Microphone Access…") { model.selectedSettingsTab = "permissions" }
                     }
+                    if status.features["mic"] == true { LinuxMicHelp() }
                 } header: {
                     Label("Microphone", systemImage: "mic")
                 } footer: {
@@ -712,6 +741,13 @@ private struct AboutTab: View {
         VStack(alignment: .leading, spacing: 12) {
             GroupBox {
                 VStack(alignment: .leading, spacing: 8) {
+                    metadataRow("Seam for Mac") {
+                        HStack {
+                            Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Local build")
+                            Text("[Releases](https://github.com/buddyh/seam/releases/latest)")
+                        }
+                    }
+                    Divider()
                     metadataRow("Machine") { Text(model.status?.name ?? "Unavailable") }
                     Divider()
                     metadataRow("Daemon") { Text(model.daemonDescription) }

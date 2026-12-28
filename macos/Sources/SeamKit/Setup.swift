@@ -54,8 +54,8 @@ public enum SetupStep: Int, CaseIterable, Sendable, Comparable {
 /// - Accessibility: Continue needs the grant; until then Skip moves on
 ///   without it.
 /// - Microphone: asked only when the person wants the mic feature. Continue
-///   then needs the grant and turns the feature on; Skip, or not wanting it,
-///   leaves the feature alone and never prompts.
+///   then needs the grant. Continue applies an explicit change, including
+///   turning sharing back off. Skip leaves the feature alone and never prompts.
 /// - Pairing: Continue needs a paired machine, from this run or from before.
 ///   Without one, Skip goes straight to Done.
 /// - Edge: saved with `peer_update` on Continue.
@@ -66,11 +66,18 @@ public final class SetupFlow {
     public private(set) var step: SetupStep = .welcome
     public private(set) var accessibility: Bool
     public private(set) var microphone: MicPermission
-    /// Whether the person wants to send this Mac's microphone.
-    public var wantsMic = false
+    /// Follow the daemon until the person edits the switch. Keep an unsaved
+    /// choice across status refreshes, including while a permission sheet is up.
+    private var micChoice: Bool?
+    @ObservationIgnored private var micRevision = 0
+    public var wantsMic: Bool {
+        get { micChoice ?? micEnabled }
+        set { micChoice = newValue }
+    }
     /// The machine paired during this run.
     public private(set) var pairedPeer: String?
-    /// Dialable peers already in the config, from the daemon's status.
+    private var pairedFingerprint: String?
+    /// All saved peers, including incoming pairings without an address.
     public private(set) var knownPeers: [PeerInfo] = []
     /// The edge the person picks on the edge step.
     public var edge = "right"
@@ -108,10 +115,81 @@ public final class SetupFlow {
         edgePeer?.name ?? pairedPeer ?? knownPeers.first(where: { $0.addr != nil })?.name
     }
 
+    /// An incoming pairing can still be repaired even if it has no route yet.
+    public var completionTarget: String? {
+        if step == .done && skipped.contains(.pairing) { return nil }
+        return edgeTarget ?? knownPeers.first?.name
+    }
+
+    /// Pair completion can arrive before the first status for this identity.
+    public var pairedMachine: PeerInfo? {
+        knownPeers.first { $0.name == pairedPeer && matchesPairing($0) }
+    }
+
+    private func matchesPairing(_ peer: PeerInfo) -> Bool {
+        guard let pairedFingerprint else { return true }
+        return peer.fingerprint.lowercased() == pairedFingerprint
+    }
+
     /// The steps this run shows, for the progress row.
     public var steps: [SetupStep] { SetupStep.allCases }
 
+    /// Pairing can finish before a usable crossing exists.
+    public enum Completion: Equatable, Sendable {
+        case disconnected, unpaired, missingAddress, offline, inputOff, paused, checkDisplays, ready
+        case otherPrimary(String), customEdge, unreadableRules, missingDestination
+    }
+
+    /// Re-evaluate while the helper or a display is reconnecting.
+    public func completion(status: Status?) -> Completion {
+        guard let status else { return .disconnected }
+        guard let name = completionTarget,
+              let peer = status.peers.first(where: { $0.name == name }), matchesPairing(peer),
+              edgePeer == nil || peer.fingerprint == edgePeer?.fingerprint else { return .unpaired }
+        guard peer.addr != nil else { return .missingAddress }
+        guard status.seamsDecodeError == nil else { return .unreadableRules }
+        // Daemon::dial_peer chooses a name. Multiple names can share one connection.
+        let dialable = status.peers.filter { $0.addr != nil }.map(\.name)
+        let first = status.seams.first { dialable.contains($0.peer) }?.peer ?? dialable.first
+        if let first, first != name { return .otherPrimary(first) }
+        guard status.input else { return .inputOff }
+        let zones = status.seams.filter { $0.peer == name }
+        // With input enabled, the Mac waits for a route before dialing.
+        guard !zones.isEmpty || peer.edge != nil else { return .checkDisplays }
+        guard peer.connected else { return .offline }
+        guard !status.secureInput.active else { return .paused }
+        return crossing(for: peer, zones: zones, displays: status.displays)
+    }
+
+    private func crossing(for peer: PeerInfo, zones: [SeamRuleInfo], displays: [MonitorInfo]) -> Completion {
+        if zones.isEmpty {
+            guard let edge = peer.edge.flatMap(SeamEdge.init(rawValue:)),
+                  savedEdge == nil || edge.rawValue == savedEdge else { return .checkDisplays }
+            let usable = displays.contains {
+                !ArrangementLayout.exposedIntervals(for: $0, edge: edge, in: displays).isEmpty
+            }
+            return usable ? .ready : .checkDisplays
+        }
+        // A monitor can be online with part or all of this edge behind another display.
+        let usable = zones.filter { zone in
+            guard zone.active,
+                  let monitor = ArrangementLayout.resolveLocalMonitor(zone.monitor, in: displays) else { return false }
+            let exposed = ArrangementLayout.exposedIntervals(for: monitor, edge: zone.edge, in: displays)
+            return exposed.contains { max($0.lowerBound, zone.start) < min($0.upperBound, zone.end) }
+        }
+        if usable.isEmpty {
+            return zones.contains { $0.status == .targetDisconnected } ? .missingDestination : .checkDisplays
+        }
+        if let savedEdge, !usable.contains(where: { $0.edge.rawValue == savedEdge }) { return .customEdge }
+        return .ready
+    }
+
     // MARK: inputs
+
+    public func setMicStatus(_ enabled: Bool) {
+        micRevision += 1
+        micEnabled = enabled
+    }
 
     public func refreshPermissions() {
         accessibility = permissions.accessibilityGranted
@@ -129,12 +207,18 @@ public final class SetupFlow {
 
     public func setPeers(_ peers: [PeerInfo]) {
         knownPeers = peers
+        if pairedFingerprint == nil, let peer = pairedMachine, !peer.fingerprint.isEmpty {
+            pairedFingerprint = peer.fingerprint.lowercased()
+        }
         seedEdge()
     }
 
     /// A pairing in this window finished.
-    public func paired(name: String) {
+    public func paired(name: String, fingerprint: String = "") {
         pairedPeer = name
+        pairedFingerprint = fingerprint.isEmpty ? nil : fingerprint.lowercased()
+        edgePeer = nil
+        edgeSeededFor = nil
         skipped.remove(.pairing)
         seedEdge()
     }
@@ -143,7 +227,7 @@ public final class SetupFlow {
     /// so a later status update never undoes the person's choice.
     private func seedEdge() {
         guard let target = edgeTarget, target != edgeSeededFor,
-              let peer = knownPeers.first(where: { $0.name == target }) else { return }
+              let peer = knownPeers.first(where: { $0.name == target && matchesPairing($0) }) else { return }
         edgeSeededFor = target
         edge = peer.edge ?? "right"
     }
@@ -158,7 +242,7 @@ public final class SetupFlow {
         case .microphone: return !wantsMic || microphone == .granted
         case .pairing:
             guard let target = edgeTarget else { return false }
-            return knownPeers.contains { $0.name == target && $0.addr != nil }
+            return knownPeers.contains { $0.name == target && matchesPairing($0) && $0.addr != nil }
         case .edge:
             guard let edgePeer else { return false }
             return knownPeers.contains {
@@ -190,10 +274,18 @@ public final class SetupFlow {
             step = .microphone
         case .microphone:
             skipped.remove(.microphone)
-            if wantsMic && microphone == .granted && !micEnabled {
-                guard await run({ try await self.backend.setMicFeature(true) }) else { return }
-                micEnabled = true
+            if let choice = micChoice, choice != micEnabled {
+                let revision = micRevision
+                guard await run({ try await self.backend.setMicFeature(choice) }) else { return }
+                if revision == micRevision {
+                    micEnabled = choice
+                } else if micEnabled != choice {
+                    micChoice = nil
+                    error = "Microphone sharing changed. Check the switch and try again."
+                    return
+                }
             }
+            micChoice = nil
             step = .pairing
         case .pairing:
             let target = edgeTarget
@@ -218,8 +310,17 @@ public final class SetupFlow {
         skipped.insert(step)
         switch step {
         case .accessibility: step = .microphone
-        case .microphone: step = .pairing
-        case .pairing: step = .done
+        case .microphone:
+            micChoice = nil
+            step = .pairing
+        case .pairing:
+            let target = completionTarget
+            edgePeer = knownPeers.first { $0.name == target && matchesPairing($0) }
+            if target != nil {
+                skipped.remove(.pairing)
+                skipped.insert(.edge)
+            }
+            step = .done
         default: break
         }
     }
@@ -235,11 +336,12 @@ public final class SetupFlow {
     }
 
     /// Back to the start, for "Set Up Seam..." after a finished run.
-    public func restart() {
+    public func restart(micEnabled: Bool = false) {
         step = .welcome
         pairedPeer = nil
-        wantsMic = false
-        micEnabled = false
+        pairedFingerprint = nil
+        micChoice = nil
+        self.micEnabled = micEnabled
         edgePeer = nil
         edge = "right"
         edgeSeededFor = nil

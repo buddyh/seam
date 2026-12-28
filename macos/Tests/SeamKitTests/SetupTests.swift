@@ -31,6 +31,7 @@ private struct Refused: LocalizedError {
 private final class FakeBackend: SetupBackend {
     var edges: [(String, String)] = []
     var mic: [Bool] = []
+    var onMicChange: (() -> Void)?
     var restartRequired = true
     var fail = false
 
@@ -43,6 +44,7 @@ private final class FakeBackend: SetupBackend {
     func setMicFeature(_ enabled: Bool) async throws {
         if fail { throw Refused() }
         mic.append(enabled)
+        onMicChange?()
     }
 }
 
@@ -130,6 +132,57 @@ private func rig() -> (SetupFlow, FakePermissions, FakeBackend) {
     #expect(flow.micEnabled && flow.step == .pairing)
 }
 
+@MainActor @Test func goingBackCanActuallyTurnTheMicrophoneOff() async {
+    let (flow, perms, backend) = rig()
+    perms.microphone = .granted
+    flow.refreshPermissions()
+    await flow.next(); flow.skip()
+    flow.wantsMic = true
+    await flow.next()
+    flow.back()
+    flow.wantsMic = false
+    flow.setMicStatus(true)
+    #expect(!flow.wantsMic && flow.micEnabled)
+    backend.fail = true
+    await flow.next()
+    #expect(flow.step == .microphone && flow.micEnabled && !flow.wantsMic)
+    backend.fail = false
+    await flow.next()
+    #expect(flow.step == .pairing && !flow.micEnabled)
+    #expect(backend.mic == [true, false])
+}
+
+@MainActor @Test func aNewerMicStatusWinsWhileTheSetupRequestIsPending() async {
+    let (flow, _, backend) = rig()
+    flow.setMicStatus(true)
+    await flow.next(); flow.skip()
+    flow.wantsMic = false
+    backend.onMicChange = { [weak flow] in flow?.setMicStatus(true) }
+    await flow.next()
+    #expect(flow.step == .microphone && flow.wantsMic && flow.micEnabled && flow.error != nil)
+    backend.onMicChange = { [weak flow] in flow?.setMicStatus(false) }
+    flow.wantsMic = false
+    await flow.next()
+    #expect(flow.step == .pairing && !flow.micEnabled && flow.error == nil)
+}
+
+@MainActor @Test func existingMicSettingIsShownWithoutWritingItOrAskingForPermission() async {
+    let (flow, perms, backend) = rig()
+    flow.restart(micEnabled: true)
+    await flow.next(); flow.skip()
+    #expect(flow.wantsMic && flow.canSkip)
+    flow.setMicStatus(false)
+    #expect(!flow.wantsMic && flow.canContinue)
+    flow.setMicStatus(true)
+    #expect(flow.wantsMic)
+    flow.skip()
+    #expect(backend.mic.isEmpty && perms.requests == 0 && flow.micEnabled)
+    flow.back()
+    flow.wantsMic = false
+    await flow.next()
+    #expect(backend.mic == [false] && perms.requests == 0)
+}
+
 @MainActor @Test func deniedMicrophoneOpensSettingsInsteadOfPrompting() async {
     let (flow, perms, backend) = rig()
     perms.microphone = .denied
@@ -206,7 +259,107 @@ private func atPairing() async -> (SetupFlow, FakePermissions, FakeBackend) {
     let (flow, _, backend) = await atPairing()
     flow.skip()
     #expect(flow.step == .done && flow.skipped.contains(.pairing))
+    #expect(flow.completion(status: Status(name: "Mac")) == .unpaired)
+    #expect(flow.completion(status: nil) == .disconnected)
     #expect(flow.edgeTarget == nil && backend.edges.isEmpty)
+    let later = PeerInfo(name: "Another machine", addr: "192.0.2.2:7461", edge: "right", connected: true)
+    flow.setPeers([later])
+    #expect(flow.completion(status: Status(name: "Mac", peers: [later])) == .unpaired)
+}
+
+@MainActor @Test func deferringAnIncomingPairingDoesNotTrustANewPeerWithTheSameName() async {
+    let (flow, _, _) = await atPairing()
+    flow.paired(name: "Studio", fingerprint: "AA")
+    let other = PeerInfo(name: "Studio", fingerprint: "bb", addr: "192.0.2.4:7461", edge: "right", connected: true)
+    flow.setPeers([other])
+    #expect(!flow.canContinue && flow.pairedMachine == nil)
+    flow.setPeers([])
+    flow.skip()
+    #expect(flow.skipped.contains(.edge) && !flow.skipped.contains(.pairing))
+    let actual = PeerInfo(name: "Studio", fingerprint: "aa")
+    flow.setPeers([actual])
+    #expect(flow.completion(status: Status(name: "Mac", peers: [actual])) == .missingAddress)
+    flow.setPeers([other])
+    #expect(flow.completion(status: Status(name: "Mac", peers: [other])) == .unpaired)
+}
+
+@MainActor @Test func readinessRequiresALiveRouteToTheSameMachine() async {
+    let (flow, _, _) = await atPairing()
+    let peer = PeerInfo(name: "Desk", fingerprint: "one", addr: "192.0.2.1:7461", edge: "left")
+    var status = Status(name: "Mac", peers: [peer])
+    flow.setPeers(status.peers)
+    await flow.next()
+    await flow.next()
+    #expect(flow.completion(status: status) == .offline)
+    status.peers[0].connected = true
+    status.input = false
+    #expect(flow.completion(status: status) == .inputOff)
+    status.input = true
+    status.secureInput.active = true
+    #expect(flow.completion(status: status) == .paused)
+    status.secureInput.active = false
+    #expect(flow.completion(status: status) == .checkDisplays)
+    status.displays = [MonitorInfo(id: "internal", name: "Mac", x: 0, y: 0, width: 1600, height: 1000, primary: true)]
+    #expect(flow.completion(status: status) == .ready)
+    status.seams = [SeamRuleInfo(monitor: "main", edge: .right, peer: "Desk")]
+    #expect(flow.completion(status: status) == .checkDisplays)
+    status.seams[0].active = true
+    #expect(flow.completion(status: status) == .customEdge)
+    status.seams[0].edge = .left
+    #expect(flow.completion(status: status) == .ready)
+    status.displays.append(MonitorInfo(id: "aux", name: "Desk", x: -800, y: 0, width: 800, height: 1000))
+    #expect(flow.completion(status: status) == .checkDisplays)
+    status.displays[1].height = 450
+    status.seams[0].end = 0.45
+    #expect(flow.completion(status: status) == .checkDisplays)
+    status.seams[0].end = 0.9
+    #expect(flow.completion(status: status) == .ready)
+    status.seams[0].active = false
+    status.seams[0].status = .targetDisconnected
+    #expect(flow.completion(status: status) == .missingDestination)
+    status.seams[0].status = .sourceDisconnected
+    #expect(flow.completion(status: status) == .checkDisplays)
+    status.seamsDecodeError = "Unreadable rules"
+    #expect(flow.completion(status: status) == .unreadableRules)
+    status.peers[0].fingerprint = "different"
+    #expect(flow.completion(status: status) == .unpaired)
+}
+
+@MainActor @Test func setupExplainsWhichOtherMachineHasPriority() async {
+    let (flow, _, _) = await atPairing()
+    let a = PeerInfo(name: "Studio", addr: "192.0.2.1:7461")
+    let b = PeerInfo(name: "Laptop", addr: "192.0.2.2:7461")
+    var status = Status(name: "Mac", peers: [PeerInfo(name: "Incoming"), a, b])
+    flow.setPeers(status.peers)
+    flow.paired(name: b.name)
+    await flow.next(); await flow.next()
+    #expect(flow.completion(status: status) == .otherPrimary(a.name))
+    status.seams = [
+        SeamRuleInfo(monitor: "main", edge: .left, peer: "Incoming"),
+        SeamRuleInfo(monitor: "main", edge: .top, peer: b.name)
+    ]
+    #expect(flow.completion(status: status) == .offline)
+    status.peers = [b, a]
+    status.seams.insert(SeamRuleInfo(monitor: "main", edge: .right, peer: a.name), at: 0)
+    #expect(flow.completion(status: status) == .otherPrimary(a.name))
+    // Alias of the same machine. Status reports both names as connected.
+    status.peers[0].connected = true
+    status.peers[1].connected = true
+    status.peers[0].edge = "right"
+    #expect(flow.completion(status: status) == .otherPrimary(a.name))
+}
+
+@MainActor @Test func addingOnlyAnAddressStillNeedsACrossingBeforeTheMacWillConnect() async {
+    let (flow, _, _) = await atPairing()
+    flow.paired(name: "Studio", fingerprint: "aa")
+    flow.skip()
+    var status = Status(name: "Mac", peers: [PeerInfo(name: "Studio", fingerprint: "aa", addr: "192.0.2.4:7461")])
+    #expect(flow.completion(status: status) == .checkDisplays)
+    status.input = false
+    #expect(flow.completion(status: status) == .inputOff)
+    status.input = true
+    status.peers[0].edge = "left"
+    #expect(flow.completion(status: status) == .offline)
 }
 
 @MainActor @Test func aRerunUsesTheExistingPeerForTheEdge() async {
@@ -277,5 +430,15 @@ private func atPairing() async -> (SetupFlow, FakePermissions, FakeBackend) {
     #expect(!flow.canContinue && flow.canSkip)
     flow.skip()
     #expect(flow.step == .done && flow.pairedPeer == "Desktop")
+    #expect(flow.completion(status: Status(name: "Mac", peers: flow.knownPeers)) == .missingAddress)
     #expect(backend.edges.isEmpty)
+    flow.restart()
+    await flow.next(); flow.skip(); await flow.next()
+    #expect(flow.step == .pairing && flow.canSkip && !flow.canContinue)
+    flow.skip()
+    #expect(flow.completionTarget == "Desktop")
+    #expect(flow.completion(status: Status(name: "Mac", peers: flow.knownPeers)) == .missingAddress)
+    flow.setPeers([PeerInfo(name: "New", addr: "192.0.2.3:7461"), PeerInfo(name: "Desktop", fingerprint: "new")])
+    #expect(flow.completionTarget == "Desktop")
+    #expect(flow.completion(status: Status(name: "Mac", peers: flow.knownPeers)) == .unpaired)
 }

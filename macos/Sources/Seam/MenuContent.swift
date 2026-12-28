@@ -82,6 +82,10 @@ struct MenuContent: View {
         Button("Set Up Seam…") { model.requestSetup() }
         Button("Settings…") { SettingsWindow.open(openWindow) }
             .keyboardShortcut(",")
+        Button("About Seam") {
+            model.selectedSettingsTab = "about"
+            SettingsWindow.open(openWindow)
+        }
         Button("Quit Seam") { model.quit() }
             .keyboardShortcut("q")
     }

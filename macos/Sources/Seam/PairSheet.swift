@@ -148,7 +148,7 @@ struct PairSheet: View {
             .pickerStyle(.segmented).labelsHidden()
 
             if mode == .dial {
-                Text("On the other machine, start Seam and run this command.")
+                Text("Run this on Linux, then enter its address here within two minutes.")
                     .font(.callout).foregroundStyle(.secondary)
                 Text("seam pair --accept")
                     .font(.system(.body, design: .monospaced))
@@ -157,7 +157,8 @@ struct PairSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
                 Form {
-                    TextField("Address", text: $addr, prompt: Text("Host name or IP, optional port"))
+                    TextField("Address", text: $addr, prompt: Text("Host name or IP, e.g. 192.0.2.10"))
+                        .help("Use the Linux host or IP, optionally followed by its Seam port (default 7461).")
                     TextField("Save as", text: $name, prompt: Text("Optional"))
                     if !embedded {
                         Picker("Screen edge", selection: $edge) {

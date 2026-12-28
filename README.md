@@ -9,6 +9,13 @@ plays on the Mac's speakers, and the Mac's microphone can follow you across.
 seam is one Rust daemon per machine, plus a menu bar app for the Mac. It is
 written from scratch and licensed under GPL-3.0-or-later.
 
+**[Get Seam for Mac and Linux](https://github.com/buddyh/seam/releases/latest)**
+· [Install on Linux](#linux) · [Install on Mac](#mac) · [Pair](#pair)
+
+The builds are for Apple silicon on macOS 14+ and x86_64 Linux with
+Hyprland. **Control + Option + Esc** brings your keyboard and mouse back to
+the Mac. The microphone starts off. Clipboard and speaker sharing start on.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/displays-dark.png">
@@ -194,16 +201,11 @@ onto `$PATH`, using the `buddyh/homebrew-tap` cask in
 brew install --cask buddyh/tap/seam
 ```
 
-From a GitHub release directly: download `Seam-v0.1.0-macos-arm64.zip`
-(Developer ID signed and notarized), unzip it and move `Seam.app` to
-`/Applications`. The release also has an ad-hoc signed
-`Seam-v0.1.0-macos-arm64-unsigned.zip` built by CI. macOS blocks the first
-launch of that one; open **System Settings > Privacy & Security** and choose
-**Open Anyway**, or clear the download flag:
-
-```sh
-xattr -dr com.apple.quarantine /Applications/Seam.app
-```
+For a direct download, choose the Developer ID signed and notarized
+[Seam-v0.1.0-macos-arm64.zip](https://github.com/buddyh/seam/releases/download/v0.1.0/Seam-v0.1.0-macos-arm64.zip).
+Unzip it, move `Seam.app` to `/Applications` and open it there. The separate
+`-unsigned.zip` is an automated test build. If you downloaded it by mistake,
+get the signed ZIP above.
 
 From source (needs Rust and Xcode or the Command Line Tools):
 
@@ -221,6 +223,12 @@ Accessibility again after an update.
 
 Stop LAN Mouse (or any other tool that grabs the screen edge) first.
 
+For updates, quit Seam from its menu bar, then replace the app with the
+new signed copy or run `brew upgrade --cask buddyh/tap/seam` if you used
+Homebrew. Update the Linux side to the same version by rerunning its
+installer. It keeps the pairing. Check Accessibility again after an update
+if keyboard and mouse sharing stay off.
+
 The app includes the `seam` CLI at `/Applications/Seam.app/Contents/Helpers/seam`.
 To run without the app, build it with `cargo build --release` and run
 `seam run` from a terminal that has the Accessibility permission.
@@ -232,6 +240,9 @@ Both daemons must be running. On Linux, open a pairing window (120 s):
 ```sh
 seam pair --accept
 ```
+
+If your shell can’t find `seam` after the default Linux install, use
+`~/.local/bin/seam pair --accept`.
 
 On the Mac, in Seam.app use **Pair a Machine** (in Set Up Seam or the Peers
 tab) and enter the Linux machine's address, or from a terminal:
@@ -275,6 +286,21 @@ use an escape hatch.
 
 Locking or sleeping the Mac gives focus back to it. Linux monitor changes
 are picked up without a restart.
+
+### Use the Mac microphone on Linux
+
+Microphone sharing starts off on both computers. On the Mac, open **Settings →
+Audio**, turn on the microphone and allow access. With Seam running, run this
+once in a terminal on the Linux machine.
+
+```sh
+seam ctl '{"cmd":"set_feature","feature":"mic","enabled":true}'
+```
+
+Move the pointer to Linux and select **Seam mic** in the app that needs it.
+In Automatic mode the microphone follows input focus. Call Guard can hold
+the current route during a call. To withdraw permission on the Linux side,
+run the same command with `false` in place of `true`.
 
 ## Escape hatches
 
