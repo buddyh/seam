@@ -7,6 +7,9 @@ change the wire protocol or the config format.
 
 ## [Unreleased]
 
+- Linux now flushes the last few milliseconds of microphone audio when
+  the Mac stops sending. They could be held until the next crossing.
+- Updated the Mac app icon to show the pointer crossing between displays.
 - Mac setup shows the current microphone setting and applies an explicit
   change when you go back. It describes both routing modes and shows how
   to enable the microphone on Linux.

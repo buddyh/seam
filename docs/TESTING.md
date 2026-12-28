@@ -51,6 +51,7 @@ from the same commit.
 | Speakers | Linux audio plays on the Mac's output | live, test instance (about 50 ms e2e) | partial: 10-minute no-glitch soak pending |
 | Speakers | Default sink restored on disconnect, crash, second instance | auto (fake audio server) + live restore | pass |
 | Mic | Mac mic appears as the Linux box's input | live, test instance with a test tone | pass |
+| Mic | Automatic handoff, last samples and input restoration on return | Scripted Mac edge crossings with synthetic speech into an isolated Hyprland and PipeWire session. The Linux virtual mic delivered all 193,920 samples per pass and restored the previous input twice. | lab pass, physical mic pending |
 | Mac app | Supervises the daemon, quit and kill stop it, log `0600`, env allowlist | live, test instance + auto | pass |
 | Security | Random-input tests for every decoder, `cargo audit` | auto | pass |
 
