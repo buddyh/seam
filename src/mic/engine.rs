@@ -169,6 +169,40 @@ mod tests {
         encode_frame(seq, seq * 480, &vec![1u8; FRAME_BYTES])
     }
 
+    #[test]
+    fn a_gap_drains_the_player_once_without_extending_the_route() {
+        let fake = Fake::new();
+        let mut e = engine(&fake, true);
+        let t = Instant::now();
+        for i in 0..TARGET as u32 {
+            e.on_datagram(t, &frame(i));
+        }
+        for i in 0..TARGET {
+            assert_eq!(e.on_tick(t + Duration::from_millis(i as u64 * 10)).unwrap(), [1; FRAME_BYTES]);
+        }
+        let after = t + Duration::from_millis(TARGET as u64 * 10);
+        assert_eq!(e.on_tick(after).expect("drain the last partial device period"), [0; FRAME_BYTES]);
+        assert!(e.on_tick(after + Duration::from_millis(10)).is_none());
+        assert_eq!(e.stats(), (0, 0));
+        assert!(e.on_tick(t + SILENCE).is_none());
+        assert_eq!(fake.default(), "local");
+    }
+
+    #[test]
+    fn stopping_discards_the_pending_drain_before_another_session() {
+        let fake = Fake::new();
+        let mut e = engine(&fake, false);
+        let t = Instant::now();
+        for i in 0..TARGET as u32 {
+            e.on_datagram(t, &frame(i));
+        }
+        assert!(e.on_tick(t).is_some());
+        e.set_enabled(false);
+        e.set_enabled(true);
+        e.on_datagram(t, &frame(TARGET as u32));
+        assert!(e.on_tick(t).is_none(), "the new session is still priming");
+    }
+
     /// Hostile datagrams (random bytes, wild sequence numbers) never panic
     /// the engine and never grow its queue past the cap.
     #[test]
