@@ -287,6 +287,21 @@ use an escape hatch.
 Locking or sleeping the Mac gives focus back to it. Linux monitor changes
 are picked up without a restart.
 
+### Use the Mac microphone on Linux
+
+Microphone sharing starts off on both computers. On the Mac, open **Settings →
+Audio**, turn on the microphone and allow access. With Seam running, run this
+once in a terminal on the Linux machine.
+
+```sh
+seam ctl '{"cmd":"set_feature","feature":"mic","enabled":true}'
+```
+
+Move the pointer to Linux and select **Seam mic** in the app that needs it.
+In Automatic mode the microphone follows input focus. Call Guard can hold
+the current route during a call. To withdraw permission on the Linux side,
+run the same command with `false` in place of `true`.
+
 ## Escape hatches
 
 If a key, a button or the cursor ever seems stuck, use any of these:
