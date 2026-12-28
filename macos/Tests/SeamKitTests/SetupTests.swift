@@ -262,6 +262,25 @@ private func atPairing() async -> (SetupFlow, FakePermissions, FakeBackend) {
     #expect(flow.completion(status: Status(name: "Mac")) == .unpaired)
     #expect(flow.completion(status: nil) == .disconnected)
     #expect(flow.edgeTarget == nil && backend.edges.isEmpty)
+    let later = PeerInfo(name: "Another machine", addr: "192.0.2.2:7461", edge: "right", connected: true)
+    flow.setPeers([later])
+    #expect(flow.completion(status: Status(name: "Mac", peers: [later])) == .unpaired)
+}
+
+@MainActor @Test func deferringAnIncomingPairingDoesNotTrustANewPeerWithTheSameName() async {
+    let (flow, _, _) = await atPairing()
+    flow.paired(name: "Studio", fingerprint: "AA")
+    let other = PeerInfo(name: "Studio", fingerprint: "bb", addr: "192.0.2.4:7461", edge: "right", connected: true)
+    flow.setPeers([other])
+    #expect(!flow.canContinue && flow.pairedMachine == nil)
+    flow.setPeers([])
+    flow.skip()
+    #expect(flow.skipped.contains(.edge) && !flow.skipped.contains(.pairing))
+    let actual = PeerInfo(name: "Studio", fingerprint: "aa")
+    flow.setPeers([actual])
+    #expect(flow.completion(status: Status(name: "Mac", peers: [actual])) == .missingAddress)
+    flow.setPeers([other])
+    #expect(flow.completion(status: Status(name: "Mac", peers: [other])) == .unpaired)
 }
 
 @MainActor @Test func readinessRequiresALiveRouteToTheSameMachine() async {

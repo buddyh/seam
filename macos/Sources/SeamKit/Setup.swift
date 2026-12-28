@@ -76,6 +76,7 @@ public final class SetupFlow {
     }
     /// The machine paired during this run.
     public private(set) var pairedPeer: String?
+    private var pairedFingerprint: String?
     /// All saved peers, including incoming pairings without an address.
     public private(set) var knownPeers: [PeerInfo] = []
     /// The edge the person picks on the edge step.
@@ -115,7 +116,20 @@ public final class SetupFlow {
     }
 
     /// An incoming pairing can still be repaired even if it has no route yet.
-    public var completionTarget: String? { edgeTarget ?? knownPeers.first?.name }
+    public var completionTarget: String? {
+        if step == .done && skipped.contains(.pairing) { return nil }
+        return edgeTarget ?? knownPeers.first?.name
+    }
+
+    /// Pair completion can arrive before the first status for this identity.
+    public var pairedMachine: PeerInfo? {
+        knownPeers.first { $0.name == pairedPeer && matchesPairing($0) }
+    }
+
+    private func matchesPairing(_ peer: PeerInfo) -> Bool {
+        guard let pairedFingerprint else { return true }
+        return peer.fingerprint.lowercased() == pairedFingerprint
+    }
 
     /// The steps this run shows, for the progress row.
     public var steps: [SetupStep] { SetupStep.allCases }
@@ -130,7 +144,7 @@ public final class SetupFlow {
     public func completion(status: Status?) -> Completion {
         guard let status else { return .disconnected }
         guard let name = completionTarget,
-              let peer = status.peers.first(where: { $0.name == name }),
+              let peer = status.peers.first(where: { $0.name == name }), matchesPairing(peer),
               edgePeer == nil || peer.fingerprint == edgePeer?.fingerprint else { return .unpaired }
         guard peer.addr != nil else { return .missingAddress }
         guard status.seamsDecodeError == nil else { return .checkDisplays }
@@ -187,12 +201,18 @@ public final class SetupFlow {
 
     public func setPeers(_ peers: [PeerInfo]) {
         knownPeers = peers
+        if pairedFingerprint == nil, let peer = pairedMachine, !peer.fingerprint.isEmpty {
+            pairedFingerprint = peer.fingerprint.lowercased()
+        }
         seedEdge()
     }
 
     /// A pairing in this window finished.
-    public func paired(name: String) {
+    public func paired(name: String, fingerprint: String = "") {
         pairedPeer = name
+        pairedFingerprint = fingerprint.isEmpty ? nil : fingerprint.lowercased()
+        edgePeer = nil
+        edgeSeededFor = nil
         skipped.remove(.pairing)
         seedEdge()
     }
@@ -201,7 +221,7 @@ public final class SetupFlow {
     /// so a later status update never undoes the person's choice.
     private func seedEdge() {
         guard let target = edgeTarget, target != edgeSeededFor,
-              let peer = knownPeers.first(where: { $0.name == target }) else { return }
+              let peer = knownPeers.first(where: { $0.name == target && matchesPairing($0) }) else { return }
         edgeSeededFor = target
         edge = peer.edge ?? "right"
     }
@@ -216,7 +236,7 @@ public final class SetupFlow {
         case .microphone: return !wantsMic || microphone == .granted
         case .pairing:
             guard let target = edgeTarget else { return false }
-            return knownPeers.contains { $0.name == target && $0.addr != nil }
+            return knownPeers.contains { $0.name == target && matchesPairing($0) && $0.addr != nil }
         case .edge:
             guard let edgePeer else { return false }
             return knownPeers.contains {
@@ -289,7 +309,11 @@ public final class SetupFlow {
             step = .pairing
         case .pairing:
             let target = completionTarget
-            edgePeer = knownPeers.first { $0.name == target }
+            edgePeer = knownPeers.first { $0.name == target && matchesPairing($0) }
+            if target != nil {
+                skipped.remove(.pairing)
+                skipped.insert(.edge)
+            }
             step = .done
         default: break
         }
@@ -309,6 +333,7 @@ public final class SetupFlow {
     public func restart(micEnabled: Bool = false) {
         step = .welcome
         pairedPeer = nil
+        pairedFingerprint = nil
         micChoice = nil
         self.micEnabled = micEnabled
         edgePeer = nil

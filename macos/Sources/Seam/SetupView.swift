@@ -43,7 +43,9 @@ struct SetupView: View {
             model.setupClosed()
         }
         .onChange(of: model.pairing.phase) { _, phase in
-            if case .finished(.done(let name, _)) = phase { flow.paired(name: name) }
+            if case .finished(.done(let name, let fingerprint)) = phase {
+                flow.paired(name: name, fingerprint: fingerprint)
+            }
         }
     }
 
@@ -64,7 +66,7 @@ struct SetupView: View {
 
     private var skipTitle: String {
         guard flow.step == .pairing else { return "Skip" }
-        return flow.pairedPeer == nil ? "Pair Later" : "Set Edge Later"
+        return flow.completionTarget == nil ? "Pair Later" : "Set Edge Later"
     }
 
     private var buttons: some View {
@@ -315,16 +317,13 @@ private struct PairingPage: View {
                 StatusLine(kind: .good, text: "Already paired with \(known). Continue, or pair another machine.")
             }
             PairSheet(model: model, embedded: true)
-            if let name = model.setup.pairedPeer {
-                if let peer = model.status?.peers.first(where: { $0.name == name }) {
-                    if peer.addr == nil {
-                        SetupPeerAddress(model: model, name: name)
-                            .id(name)
-                    }
-                } else {
-                    Text("Waiting for the daemon to report \(name)’s address…")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
+            if let name = model.setup.pairedPeer, model.setup.pairedMachine == nil {
+                Text("Waiting for the helper to confirm \(name)’s identity. If it changed, pair again.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else if let name = model.setup.completionTarget,
+                      let peer = model.setup.knownPeers.first(where: { $0.name == name }), peer.addr == nil {
+                SetupPeerAddress(model: model, name: name)
+                    .id(peer.fingerprint)
             }
         }
     }
