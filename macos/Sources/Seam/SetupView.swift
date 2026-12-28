@@ -487,7 +487,13 @@ private struct DonePage: View {
                               subtitle: "Leave the secure field on this Mac, then try crossing again.")
         case .checkDisplays:
             return PageHeader(symbol: "display.2", title: "Check Your Displays",
-                              subtitle: "In Settings, Displays, choose an edge for \(name) that isn’t blocked by another Mac display.")
+                              subtitle: "In Settings, Displays, add or edit a seam to \(name). Choose an open edge on a connected Mac display.")
+        case .missingDestination:
+            return PageHeader(symbol: "display.trianglebadge.exclamationmark", title: "Linux Display Disconnected",
+                              subtitle: "Reconnect the display on \(name), or open Settings, Displays and choose a connected destination.")
+        case .unreadableRules:
+            return PageHeader(symbol: "exclamationmark.triangle", title: "Can’t Read Your Saved Seams",
+                              subtitle: "Saving is paused to protect your layout. Check the error in Settings, Displays and confirm the app and helper versions in About.")
         case .customEdge:
             return PageHeader(symbol: "display.2", title: "Custom Seams Take Priority",
                               subtitle: "Your saved edge won’t work with the current layout. Open Settings, Displays to check where to cross to \(name).")

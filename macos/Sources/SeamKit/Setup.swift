@@ -137,7 +137,7 @@ public final class SetupFlow {
     /// Pairing can finish before a usable crossing exists.
     public enum Completion: Equatable, Sendable {
         case disconnected, unpaired, missingAddress, offline, inputOff, paused, checkDisplays, ready
-        case otherPrimary(String), customEdge
+        case otherPrimary(String), customEdge, unreadableRules, missingDestination
     }
 
     /// Re-evaluate while the helper or a display is reconnecting.
@@ -147,33 +147,39 @@ public final class SetupFlow {
               let peer = status.peers.first(where: { $0.name == name }), matchesPairing(peer),
               edgePeer == nil || peer.fingerprint == edgePeer?.fingerprint else { return .unpaired }
         guard peer.addr != nil else { return .missingAddress }
-        guard status.seamsDecodeError == nil else { return .checkDisplays }
-        if !peer.connected {
-            // Mirror Daemon::dial_peer. A rule takes priority over the saved peer order.
-            let dialable = status.peers.filter { $0.addr != nil }.map(\.name)
-            let first = status.seams.first { dialable.contains($0.peer) }?.peer ?? dialable.first
-            if let first, first != name { return .otherPrimary(first) }
-            return .offline
-        }
+        guard status.seamsDecodeError == nil else { return .unreadableRules }
+        // Daemon::dial_peer chooses a name. Multiple names can share one connection.
+        let dialable = status.peers.filter { $0.addr != nil }.map(\.name)
+        let first = status.seams.first { dialable.contains($0.peer) }?.peer ?? dialable.first
+        if let first, first != name { return .otherPrimary(first) }
         guard status.input else { return .inputOff }
-        guard !status.secureInput.active else { return .paused }
         let zones = status.seams.filter { $0.peer == name }
+        // With input enabled, the Mac waits for a route before dialing.
+        guard !zones.isEmpty || peer.edge != nil else { return .checkDisplays }
+        guard peer.connected else { return .offline }
+        guard !status.secureInput.active else { return .paused }
+        return crossing(for: peer, zones: zones, displays: status.displays)
+    }
+
+    private func crossing(for peer: PeerInfo, zones: [SeamRuleInfo], displays: [MonitorInfo]) -> Completion {
         if zones.isEmpty {
             guard let edge = peer.edge.flatMap(SeamEdge.init(rawValue:)),
                   savedEdge == nil || edge.rawValue == savedEdge else { return .checkDisplays }
-            let usable = status.displays.contains {
-                !ArrangementLayout.exposedIntervals(for: $0, edge: edge, in: status.displays).isEmpty
+            let usable = displays.contains {
+                !ArrangementLayout.exposedIntervals(for: $0, edge: edge, in: displays).isEmpty
             }
             return usable ? .ready : .checkDisplays
         }
         // A monitor can be online with part or all of this edge behind another display.
         let usable = zones.filter { zone in
             guard zone.active,
-                  let monitor = ArrangementLayout.resolveLocalMonitor(zone.monitor, in: status.displays) else { return false }
-            let exposed = ArrangementLayout.exposedIntervals(for: monitor, edge: zone.edge, in: status.displays)
+                  let monitor = ArrangementLayout.resolveLocalMonitor(zone.monitor, in: displays) else { return false }
+            let exposed = ArrangementLayout.exposedIntervals(for: monitor, edge: zone.edge, in: displays)
             return exposed.contains { max($0.lowerBound, zone.start) < min($0.upperBound, zone.end) }
         }
-        guard !usable.isEmpty else { return .checkDisplays }
+        if usable.isEmpty {
+            return zones.contains { $0.status == .targetDisconnected } ? .missingDestination : .checkDisplays
+        }
         if let savedEdge, !usable.contains(where: { $0.edge.rawValue == savedEdge }) { return .customEdge }
         return .ready
     }

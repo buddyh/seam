@@ -314,8 +314,13 @@ private func atPairing() async -> (SetupFlow, FakePermissions, FakeBackend) {
     #expect(flow.completion(status: status) == .checkDisplays)
     status.seams[0].end = 0.9
     #expect(flow.completion(status: status) == .ready)
-    status.seamsDecodeError = "Unreadable rules"
+    status.seams[0].active = false
+    status.seams[0].status = .targetDisconnected
+    #expect(flow.completion(status: status) == .missingDestination)
+    status.seams[0].status = .sourceDisconnected
     #expect(flow.completion(status: status) == .checkDisplays)
+    status.seamsDecodeError = "Unreadable rules"
+    #expect(flow.completion(status: status) == .unreadableRules)
     status.peers[0].fingerprint = "different"
     #expect(flow.completion(status: status) == .unpaired)
 }
@@ -337,6 +342,24 @@ private func atPairing() async -> (SetupFlow, FakePermissions, FakeBackend) {
     status.peers = [b, a]
     status.seams.insert(SeamRuleInfo(monitor: "main", edge: .right, peer: a.name), at: 0)
     #expect(flow.completion(status: status) == .otherPrimary(a.name))
+    // Alias of the same machine. Status reports both names as connected.
+    status.peers[0].connected = true
+    status.peers[1].connected = true
+    status.peers[0].edge = "right"
+    #expect(flow.completion(status: status) == .otherPrimary(a.name))
+}
+
+@MainActor @Test func addingOnlyAnAddressStillNeedsACrossingBeforeTheMacWillConnect() async {
+    let (flow, _, _) = await atPairing()
+    flow.paired(name: "Studio", fingerprint: "aa")
+    flow.skip()
+    var status = Status(name: "Mac", peers: [PeerInfo(name: "Studio", fingerprint: "aa", addr: "192.0.2.4:7461")])
+    #expect(flow.completion(status: status) == .checkDisplays)
+    status.input = false
+    #expect(flow.completion(status: status) == .inputOff)
+    status.input = true
+    status.peers[0].edge = "left"
+    #expect(flow.completion(status: status) == .offline)
 }
 
 @MainActor @Test func aRerunUsesTheExistingPeerForTheEdge() async {
