@@ -204,7 +204,7 @@ private struct WelcomePage: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8)
             }
-            Text("Before pairing, install and start Seam on the Linux machine. You can skip pairing and finish later from the menu bar.")
+            Text("The Linux machine needs Hyprland. [Install Seam on Linux](https://github.com/buddyh/seam#linux) before pairing. You can finish later from this Mac’s menu bar.")
                 .font(.callout).foregroundStyle(.secondary)
         }
     }
@@ -307,8 +307,8 @@ private struct PairingPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            PageHeader(symbol: "link", title: "Pair with the Other Machine",
-                       subtitle: "Both machines show the same 6-digit code. Check that they match before you confirm, so you know you reached the right machine.")
+            PageHeader(symbol: "link", title: "Pair with Linux",
+                       subtitle: "Confirm only if all six digits match on both screens.")
             if model.setup.pairedPeer == nil, let known = model.setup.edgeTarget {
                 StatusLine(kind: .good, text: "Already paired with \(known). Continue, or pair another machine.")
             }
@@ -377,9 +377,9 @@ private struct EdgePage: View {
 
     var body: some View {
         let peer: String = flow.edgeTarget ?? "the other machine"
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 12) {
             PageHeader(symbol: "rectangle.split.2x1", title: "Where Is \(peer)?",
-                       subtitle: "Pick the side of this Mac's screen that \(peer) sits on. The pointer crosses over at that edge.")
+                       subtitle: "Choose the edge you’ll cross to reach this Linux screen.")
             HStack(spacing: 12) {
                 EdgeChoice(edge: "left", peer: peer, selected: flow.edge == "left") { flow.edge = "left" }
                 EdgeChoice(edge: "right", peer: peer, selected: flow.edge == "right") { flow.edge = "right" }
@@ -388,7 +388,7 @@ private struct EdgePage: View {
                 EdgeChoice(edge: "top", peer: peer, selected: flow.edge == "top") { flow.edge = "top" }
                 EdgeChoice(edge: "bottom", peer: peer, selected: flow.edge == "bottom") { flow.edge = "bottom" }
             }
-            Text("You can fine-tune per-monitor edges and crossing segments later in Settings, Displays.")
+            Text("For part of an edge or several monitors, open Settings, Displays.")
                 .font(.callout).foregroundStyle(.secondary)
         }
     }
@@ -412,14 +412,14 @@ private struct EdgeChoice: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 10) {
+            VStack(spacing: 6) {
                 diagram.frame(height: 70)
                 Label(label, systemImage: selected ? "checkmark.circle.fill" : "circle")
                     .font(.headline)
                     .foregroundStyle(selected ? Color.accentColor : .primary)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
+            .padding(.vertical, 6)
             .background(RoundedRectangle(cornerRadius: 10).fill(selected ? Color.accentColor.opacity(0.12) : Color.clear))
             .overlay(RoundedRectangle(cornerRadius: 10)
                 .strokeBorder(selected ? Color.accentColor : Color.secondary.opacity(0.35), lineWidth: selected ? 2 : 1))
