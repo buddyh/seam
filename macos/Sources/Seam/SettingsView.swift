@@ -129,7 +129,15 @@ private struct GeneralTab: View {
 
     var body: some View {
         Form {
-            if model.status?.peers.isEmpty == true {
+            if model.connection == .disconnected {
+                Section {
+                    Button("Check Connection…") { model.selectedSettingsTab = "about" }
+                } header: {
+                    Text(model.summary)
+                } footer: {
+                    formFooter("Sharing controls are unavailable until Seam reconnects. See About for the helper status and log.")
+                }
+            } else if model.status?.peers.isEmpty == true {
                 Section {
                     Button("Pair a Machine…") {
                         model.selectedSettingsTab = "peers"
@@ -139,7 +147,7 @@ private struct GeneralTab: View {
                 } header: {
                     Text("Connect your first machine")
                 } footer: {
-                    formFooter("Start Seam on both machines, then compare the pairing codes.")
+                    formFooter("Run seam pair --accept on Linux, then compare the codes on both screens.")
                 }
             }
             Section {
@@ -712,6 +720,13 @@ private struct AboutTab: View {
         VStack(alignment: .leading, spacing: 12) {
             GroupBox {
                 VStack(alignment: .leading, spacing: 8) {
+                    metadataRow("Seam for Mac") {
+                        HStack {
+                            Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Local build")
+                            Text("[Releases](https://github.com/buddyh/seam/releases/latest)")
+                        }
+                    }
+                    Divider()
                     metadataRow("Machine") { Text(model.status?.name ?? "Unavailable") }
                     Divider()
                     metadataRow("Daemon") { Text(model.daemonDescription) }
