@@ -36,6 +36,8 @@ pub struct Engine<P: Pulse> {
     remote: bool,
     /// A session is running: frames are being played.
     live: bool,
+    /// The player may still be holding the last partial device period.
+    drain_pending: bool,
     last_audio: Option<Instant>,
     retry_at: Option<Instant>,
     /// When a failed restore may be tried again.
@@ -50,6 +52,7 @@ impl<P: Pulse> Engine<P> {
             enabled: false,
             remote: false,
             live: false,
+            drain_pending: false,
             last_audio: None,
             retry_at: None,
             restore_at: None,
@@ -80,6 +83,7 @@ impl<P: Pulse> Engine<P> {
             debug!("mic: session ends ({why})");
         }
         self.live = false;
+        self.drain_pending = false;
         self.last_audio = None;
         self.retry_at = None;
         self.jitter.clear();
@@ -131,7 +135,14 @@ impl<P: Pulse> Engine<P> {
         if !self.live {
             return None;
         }
-        self.jitter.pop()
+        if let Some(pcm) = self.jitter.pop() {
+            self.drain_pending = true;
+            return Some(pcm);
+        }
+        // An idle pacat pipe can retain the end of one utterance until the
+        // next. Finish the last device period with one local frame of silence.
+        // This doesn't advance network sequence numbers or the route timer.
+        std::mem::take(&mut self.drain_pending).then(|| vec![0; super::FRAME_BYTES])
     }
 
     /// Queue statistics for the logs: (dropped, concealed).
