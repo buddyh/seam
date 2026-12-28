@@ -130,6 +130,43 @@ private func rig() -> (SetupFlow, FakePermissions, FakeBackend) {
     #expect(flow.micEnabled && flow.step == .pairing)
 }
 
+@MainActor @Test func goingBackCanActuallyTurnTheMicrophoneOff() async {
+    let (flow, perms, backend) = rig()
+    perms.microphone = .granted
+    flow.refreshPermissions()
+    await flow.next(); flow.skip()
+    flow.wantsMic = true
+    await flow.next()
+    flow.back()
+    flow.wantsMic = false
+    flow.setMicStatus(true)
+    #expect(!flow.wantsMic && flow.micEnabled)
+    backend.fail = true
+    await flow.next()
+    #expect(flow.step == .microphone && flow.micEnabled && !flow.wantsMic)
+    backend.fail = false
+    await flow.next()
+    #expect(flow.step == .pairing && !flow.micEnabled)
+    #expect(backend.mic == [true, false])
+}
+
+@MainActor @Test func existingMicSettingIsShownWithoutWritingItOrAskingForPermission() async {
+    let (flow, perms, backend) = rig()
+    flow.restart(micEnabled: true)
+    await flow.next(); flow.skip()
+    #expect(flow.wantsMic && flow.canSkip)
+    flow.setMicStatus(false)
+    #expect(!flow.wantsMic && flow.canContinue)
+    flow.setMicStatus(true)
+    #expect(flow.wantsMic)
+    flow.skip()
+    #expect(backend.mic.isEmpty && perms.requests == 0 && flow.micEnabled)
+    flow.back()
+    flow.wantsMic = false
+    await flow.next()
+    #expect(backend.mic == [false] && perms.requests == 0)
+}
+
 @MainActor @Test func deniedMicrophoneOpensSettingsInsteadOfPrompting() async {
     let (flow, perms, backend) = rig()
     perms.microphone = .denied

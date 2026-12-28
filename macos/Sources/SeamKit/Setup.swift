@@ -54,8 +54,8 @@ public enum SetupStep: Int, CaseIterable, Sendable, Comparable {
 /// - Accessibility: Continue needs the grant; until then Skip moves on
 ///   without it.
 /// - Microphone: asked only when the person wants the mic feature. Continue
-///   then needs the grant and turns the feature on; Skip, or not wanting it,
-///   leaves the feature alone and never prompts.
+///   then needs the grant. Continue applies an explicit change, including
+///   turning sharing back off. Skip leaves the feature alone and never prompts.
 /// - Pairing: Continue needs a paired machine, from this run or from before.
 ///   Without one, Skip goes straight to Done.
 /// - Edge: saved with `peer_update` on Continue.
@@ -66,8 +66,13 @@ public final class SetupFlow {
     public private(set) var step: SetupStep = .welcome
     public private(set) var accessibility: Bool
     public private(set) var microphone: MicPermission
-    /// Whether the person wants to send this Mac's microphone.
-    public var wantsMic = false
+    /// Follow the daemon until the person edits the switch. Keep an unsaved
+    /// choice across status refreshes, including while a permission sheet is up.
+    private var micChoice: Bool?
+    public var wantsMic: Bool {
+        get { micChoice ?? micEnabled }
+        set { micChoice = newValue }
+    }
     /// The machine paired during this run.
     public private(set) var pairedPeer: String?
     /// Dialable peers already in the config, from the daemon's status.
@@ -112,6 +117,10 @@ public final class SetupFlow {
     public var steps: [SetupStep] { SetupStep.allCases }
 
     // MARK: inputs
+
+    public func setMicStatus(_ enabled: Bool) {
+        micEnabled = enabled
+    }
 
     public func refreshPermissions() {
         accessibility = permissions.accessibilityGranted
@@ -190,10 +199,11 @@ public final class SetupFlow {
             step = .microphone
         case .microphone:
             skipped.remove(.microphone)
-            if wantsMic && microphone == .granted && !micEnabled {
-                guard await run({ try await self.backend.setMicFeature(true) }) else { return }
-                micEnabled = true
+            if let choice = micChoice, choice != micEnabled {
+                guard await run({ try await self.backend.setMicFeature(choice) }) else { return }
+                micEnabled = choice
             }
+            micChoice = nil
             step = .pairing
         case .pairing:
             let target = edgeTarget
@@ -218,7 +228,9 @@ public final class SetupFlow {
         skipped.insert(step)
         switch step {
         case .accessibility: step = .microphone
-        case .microphone: step = .pairing
+        case .microphone:
+            micChoice = nil
+            step = .pairing
         case .pairing: step = .done
         default: break
         }
@@ -235,11 +247,11 @@ public final class SetupFlow {
     }
 
     /// Back to the start, for "Set Up Seam..." after a finished run.
-    public func restart() {
+    public func restart(micEnabled: Bool = false) {
         step = .welcome
         pairedPeer = nil
-        wantsMic = false
-        micEnabled = false
+        micChoice = nil
+        self.micEnabled = micEnabled
         edgePeer = nil
         edge = "right"
         edgeSeededFor = nil

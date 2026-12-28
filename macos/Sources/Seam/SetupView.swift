@@ -51,7 +51,7 @@ struct SetupView: View {
         switch flow.step {
         case .welcome: WelcomePage()
         case .accessibility: AccessibilityPage(model: model)
-        case .microphone: MicrophonePage(flow: flow)
+        case .microphone: MicrophonePage(flow: flow, mode: model.status?.audio?.micMode)
         case .pairing: PairingPage(model: model)
         case .edge: EdgePage(flow: flow)
         case .done: DonePage(model: model)
@@ -247,13 +247,26 @@ private struct AccessibilityPage: View {
 
 private struct MicrophonePage: View {
     @Bindable var flow: SetupFlow
+    let mode: AudioMode?
+
+    private var description: LocalizedStringKey {
+        switch mode {
+        case .auto: "In Automatic mode, your microphone follows the keyboard to Linux. Call Guard can keep the current route during a call."
+        case .manual: "Manual mode shares your microphone with Linux even while you work on this Mac. Turn sharing off to stop it."
+        case nil: "Share this Mac’s microphone with Linux. You can check routing in Settings, Audio."
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            PageHeader(symbol: "mic", title: "Microphone",
-                       subtitle: "Seam can send this Mac's microphone to the other machine while you work there, so calls on that machine use it. This is optional and off unless you turn it on.")
+            PageHeader(symbol: "mic", title: "Microphone", subtitle: description)
             Toggle("Share this Mac's microphone", isOn: $flow.wantsMic)
                 .toggleStyle(.switch)
+                .disabled(flow.busy)
+            if flow.micEnabled != flow.wantsMic {
+                Text(flow.wantsMic ? "Choose Continue to start sharing." : "Sharing is still on. Choose Continue to turn it off.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             if flow.wantsMic {
                 GroupBox {
                     VStack(alignment: .leading, spacing: 10) {

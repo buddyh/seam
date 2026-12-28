@@ -197,6 +197,7 @@ final class AppModel {
         self.status = status
         alerts.update(status)
         setup.setPeers(status.peers)
+        if let enabled = status.features["mic"] { setup.setMicStatus(enabled) }
     }
 
     private func refreshStatus() async {
@@ -391,7 +392,7 @@ final class AppModel {
 
     /// "Set Up Seam...": opens the window, from the start after a finished run.
     func requestSetup() {
-        if setup.step == .done { setup.restart() }
+        if setup.step == .done { setup.restart(micEnabled: status?.features["mic"] ?? setup.micEnabled) }
         setupVisible = true
         setupRequest += 1
     }
