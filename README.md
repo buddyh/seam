@@ -17,10 +17,7 @@ Hyprland. **Control + Option + Esc** brings your keyboard and mouse back to
 the Mac. The microphone starts off. Clipboard and speaker sharing start on.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/displays-dark.png">
-    <img alt="Seam Settings Displays tab showing visual monitor arrangement and a partial bottom-edge crossing segment" src=".github/assets/displays-light.png" width="760">
-  </picture>
+  <img alt="Seam Settings Displays tab showing visual monitor arrangement and a partial bottom-edge crossing segment" src=".github/assets/displays-light.png" width="760">
 </p>
 
 <details>
@@ -29,17 +26,11 @@ the Mac. The microphone starts off. Clipboard and speaker sharing start on.
 <table>
   <tr>
     <td width="50%" align="center">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset=".github/assets/audio-dark.png">
-        <img alt="Seam Settings Audio tab with automatic speakers, microphone routing, and active Call Guard hold banner" src=".github/assets/audio-light.png" width="380">
-      </picture>
+      <img alt="Seam Settings Audio tab with automatic speakers, microphone routing, and active Call Guard hold banner" src=".github/assets/audio-light.png" width="380">
       <br><sub>Audio routing and Call Guard</sub>
     </td>
     <td width="50%" align="center">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset=".github/assets/peers-dark.png">
-        <img alt="Seam Settings Peers tab showing connected and offline paired Linux machines" src=".github/assets/peers-light.png" width="380">
-      </picture>
+      <img alt="Seam Settings Peers tab showing connected and offline paired Linux machines" src=".github/assets/peers-light.png" width="380">
       <br><sub>Paired peers and connection status</sub>
     </td>
   </tr>
