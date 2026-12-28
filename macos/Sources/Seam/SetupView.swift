@@ -272,7 +272,7 @@ private struct MicrophonePage: View {
                 .toggleStyle(.switch)
                 .disabled(flow.busy)
             if flow.micEnabled != flow.wantsMic && flow.canContinue {
-                Text(flow.wantsMic ? "Choose Continue to start sharing." : "Sharing is still on. Choose Continue to turn it off.")
+                Text(flow.wantsMic ? "Choose Continue to enable sharing on this Mac." : "Sharing is still on. Choose Continue to turn it off.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             if flow.wantsMic {
@@ -298,6 +298,7 @@ private struct MicrophonePage: View {
                      ? "Leave this off if another tool already sends this Mac’s microphone to Linux."
                      : "Choose Skip to keep the current setting without granting access.")
                     .font(.callout).foregroundStyle(.secondary)
+                LinuxMicHelp()
             } else {
                 Text("You can turn it on later under Settings, Features.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -515,7 +516,7 @@ private struct DonePage: View {
                                    text: status.input ? "Keyboard and mouse sharing enabled" : "Keyboard and mouse stay on this Mac")
                     }
                     if let mic = model.status?.features["mic"] {
-                        StatusLine(kind: mic ? .good : .neutral, text: mic ? "Microphone sharing on" : "Microphone sharing off")
+                        StatusLine(kind: mic ? .good : .neutral, text: mic ? "Microphone enabled on this Mac. Enable it on Linux too." : "Microphone sharing off")
                     } else {
                         StatusLine(kind: .neutral, text: "Microphone sharing status unavailable")
                     }

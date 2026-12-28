@@ -480,6 +480,23 @@ private struct EditPeerSheet: View {
 
 // MARK: Features
 
+/// Local status reports the Mac's choice only. Linux requires its own opt-in.
+struct LinuxMicHelp: View {
+    var body: some View {
+        DisclosureGroup("Also enable the microphone on Linux") {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("With Seam running, run this once in a Linux terminal. Choose “Seam mic” as your input there.")
+                Text(verbatim: #"seam ctl '{"cmd":"set_feature","feature":"mic","enabled":true}'"#)
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.callout)
+    }
+}
+
 private struct FeaturesTab: View {
     let model: AppModel
     private static let labels: [(key: String, title: String, note: String)] = [
@@ -496,6 +513,9 @@ private struct FeaturesTab: View {
                         get: { model.status?.features[item.key] ?? false },
                         set: { model.setFeature(item.key, enabled: $0) }))
                         .disabled(model.status == nil)
+                    if item.key == "mic", model.status?.features["mic"] == true {
+                        LinuxMicHelp()
+                    }
                 } footer: {
                     if let error = model.commandErrors[.feature(item.key)] {
                         CommandErrorLabel(message: error)
@@ -568,6 +588,7 @@ private struct AudioTab: View {
                     if status.features["mic"] == true && model.microphone != .authorized && !model.usesExternalDaemon {
                         Button("Review Microphone Access…") { model.selectedSettingsTab = "permissions" }
                     }
+                    if status.features["mic"] == true { LinuxMicHelp() }
                 } header: {
                     Label("Microphone", systemImage: "mic")
                 } footer: {
