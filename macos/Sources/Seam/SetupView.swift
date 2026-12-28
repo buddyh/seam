@@ -269,7 +269,7 @@ private struct MicrophonePage: View {
             Toggle("Share this Mac's microphone", isOn: $flow.wantsMic)
                 .toggleStyle(.switch)
                 .disabled(flow.busy)
-            if flow.micEnabled != flow.wantsMic {
+            if flow.micEnabled != flow.wantsMic && flow.canContinue {
                 Text(flow.wantsMic ? "Choose Continue to start sharing." : "Sharing is still on. Choose Continue to turn it off.")
                     .font(.callout).foregroundStyle(.secondary)
             }
@@ -292,7 +292,9 @@ private struct MicrophonePage: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(6)
                 }
-                Text("Leave this off if another tool already sends this Mac's microphone to that machine.")
+                Text(flow.microphone == .granted
+                     ? "Leave this off if another tool already sends this Mac’s microphone to Linux."
+                     : "Choose Skip to keep the current setting without granting access.")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
                 Text("You can turn it on later under Settings, Features.")

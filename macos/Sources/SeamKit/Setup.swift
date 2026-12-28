@@ -69,6 +69,7 @@ public final class SetupFlow {
     /// Follow the daemon until the person edits the switch. Keep an unsaved
     /// choice across status refreshes, including while a permission sheet is up.
     private var micChoice: Bool?
+    @ObservationIgnored private var micRevision = 0
     public var wantsMic: Bool {
         get { micChoice ?? micEnabled }
         set { micChoice = newValue }
@@ -139,6 +140,7 @@ public final class SetupFlow {
     // MARK: inputs
 
     public func setMicStatus(_ enabled: Bool) {
+        micRevision += 1
         micEnabled = enabled
     }
 
@@ -220,8 +222,15 @@ public final class SetupFlow {
         case .microphone:
             skipped.remove(.microphone)
             if let choice = micChoice, choice != micEnabled {
+                let revision = micRevision
                 guard await run({ try await self.backend.setMicFeature(choice) }) else { return }
-                micEnabled = choice
+                if revision == micRevision {
+                    micEnabled = choice
+                } else if micEnabled != choice {
+                    micChoice = nil
+                    error = "Microphone sharing changed. Check the switch and try again."
+                    return
+                }
             }
             micChoice = nil
             step = .pairing

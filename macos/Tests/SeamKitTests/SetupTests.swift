@@ -31,6 +31,7 @@ private struct Refused: LocalizedError {
 private final class FakeBackend: SetupBackend {
     var edges: [(String, String)] = []
     var mic: [Bool] = []
+    var onMicChange: (() -> Void)?
     var restartRequired = true
     var fail = false
 
@@ -43,6 +44,7 @@ private final class FakeBackend: SetupBackend {
     func setMicFeature(_ enabled: Bool) async throws {
         if fail { throw Refused() }
         mic.append(enabled)
+        onMicChange?()
     }
 }
 
@@ -148,6 +150,20 @@ private func rig() -> (SetupFlow, FakePermissions, FakeBackend) {
     await flow.next()
     #expect(flow.step == .pairing && !flow.micEnabled)
     #expect(backend.mic == [true, false])
+}
+
+@MainActor @Test func aNewerMicStatusWinsWhileTheSetupRequestIsPending() async {
+    let (flow, _, backend) = rig()
+    flow.setMicStatus(true)
+    await flow.next(); flow.skip()
+    flow.wantsMic = false
+    backend.onMicChange = { [weak flow] in flow?.setMicStatus(true) }
+    await flow.next()
+    #expect(flow.step == .microphone && flow.wantsMic && flow.micEnabled && flow.error != nil)
+    backend.onMicChange = { [weak flow] in flow?.setMicStatus(false) }
+    flow.wantsMic = false
+    await flow.next()
+    #expect(flow.step == .pairing && !flow.micEnabled && flow.error == nil)
 }
 
 @MainActor @Test func existingMicSettingIsShownWithoutWritingItOrAskingForPermission() async {
