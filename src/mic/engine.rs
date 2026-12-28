@@ -36,6 +36,8 @@ pub struct Engine<P: Pulse> {
     remote: bool,
     /// A session is running: frames are being played.
     live: bool,
+    /// The player may still be holding the last partial device period.
+    drain_pending: bool,
     last_audio: Option<Instant>,
     retry_at: Option<Instant>,
     /// When a failed restore may be tried again.
@@ -50,6 +52,7 @@ impl<P: Pulse> Engine<P> {
             enabled: false,
             remote: false,
             live: false,
+            drain_pending: false,
             last_audio: None,
             retry_at: None,
             restore_at: None,
@@ -80,6 +83,7 @@ impl<P: Pulse> Engine<P> {
             debug!("mic: session ends ({why})");
         }
         self.live = false;
+        self.drain_pending = false;
         self.last_audio = None;
         self.retry_at = None;
         self.jitter.clear();
@@ -131,7 +135,14 @@ impl<P: Pulse> Engine<P> {
         if !self.live {
             return None;
         }
-        self.jitter.pop()
+        if let Some(pcm) = self.jitter.pop() {
+            self.drain_pending = true;
+            return Some(pcm);
+        }
+        // An idle pacat pipe can retain the end of one utterance until the
+        // next. Finish the last device period with one local frame of silence.
+        // This doesn't advance network sequence numbers or the route timer.
+        std::mem::take(&mut self.drain_pending).then(|| vec![0; super::FRAME_BYTES])
     }
 
     /// Queue statistics for the logs: (dropped, concealed).
@@ -156,6 +167,40 @@ mod tests {
 
     fn frame(seq: u32) -> Vec<u8> {
         encode_frame(seq, seq * 480, &vec![1u8; FRAME_BYTES])
+    }
+
+    #[test]
+    fn a_gap_drains_the_player_once_without_extending_the_route() {
+        let fake = Fake::new();
+        let mut e = engine(&fake, true);
+        let t = Instant::now();
+        for i in 0..TARGET as u32 {
+            e.on_datagram(t, &frame(i));
+        }
+        for i in 0..TARGET {
+            assert_eq!(e.on_tick(t + Duration::from_millis(i as u64 * 10)).unwrap(), [1; FRAME_BYTES]);
+        }
+        let after = t + Duration::from_millis(TARGET as u64 * 10);
+        assert_eq!(e.on_tick(after).expect("drain the last partial device period"), [0; FRAME_BYTES]);
+        assert!(e.on_tick(after + Duration::from_millis(10)).is_none());
+        assert_eq!(e.stats(), (0, 0));
+        assert!(e.on_tick(t + SILENCE).is_none());
+        assert_eq!(fake.default(), "local");
+    }
+
+    #[test]
+    fn stopping_discards_the_pending_drain_before_another_session() {
+        let fake = Fake::new();
+        let mut e = engine(&fake, false);
+        let t = Instant::now();
+        for i in 0..TARGET as u32 {
+            e.on_datagram(t, &frame(i));
+        }
+        assert!(e.on_tick(t).is_some());
+        e.set_enabled(false);
+        e.set_enabled(true);
+        e.on_datagram(t, &frame(TARGET as u32));
+        assert!(e.on_tick(t).is_none(), "the new session is still priming");
     }
 
     /// Hostile datagrams (random bytes, wild sequence numbers) never panic
