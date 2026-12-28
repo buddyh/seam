@@ -7,6 +7,14 @@ change the wire protocol or the config format.
 
 ## [Unreleased]
 
+- Mac setup shows the current microphone setting and applies an explicit
+  change when you go back. It describes automatic and manual routing.
+- Setup checks that the selected screen crossing is usable. Skipped pairing,
+  secure input, disconnected displays and a missing address each have a
+  recovery step.
+- Added Linux installation guidance, the About Seam menu item and links to
+  the release downloads.
+
 ## [0.1.0] - 2026-12-09
 
 The first public release. A Mac shares its keyboard, mouse, clipboard and
