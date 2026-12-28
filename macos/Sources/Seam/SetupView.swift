@@ -463,17 +463,20 @@ private struct DonePage: View {
     private var completion: SetupFlow.Completion { flow.completion(status: model.status) }
 
     private var header: PageHeader {
-        let name = flow.edgeTarget ?? "Linux"
+        let name = flow.completionTarget ?? "Linux"
         switch completion {
         case .disconnected:
             return PageHeader(symbol: "clock", title: "Waiting for Seam",
                               subtitle: "Check the menu bar. If Seam stays offline, open Settings, About to check the helper.")
         case .unpaired:
             return PageHeader(symbol: "link", title: "Pair When You’re Ready",
-                              subtitle: "On Linux, run `seam pair --accept`. Then choose **Pair a Machine** in the Mac menu bar and compare the codes.")
+                              subtitle: "Choose **Finish**. On Linux, run `seam pair --accept`. Then choose **Pair a Machine** in the Mac menu bar and compare the codes.")
         case .missingAddress:
             return PageHeader(symbol: "network", title: "Add the Linux Address",
                               subtitle: "In Settings, Peers, edit \(name) and add its IP address and port. Then choose a screen edge.")
+        case .otherPrimary(let primary):
+            return PageHeader(symbol: "display.2", title: "Seam Connects to \(primary) First",
+                              subtitle: "In Settings, Displays, add or select a seam for \(name). Choose **Make Primary** if shown, then **Apply**.")
         case .offline:
             return PageHeader(symbol: "wifi.exclamationmark", title: "Waiting for \(name)",
                               subtitle: "Make sure Seam is running on Linux. Check the address in Settings, Peers if it stays offline.")
@@ -485,7 +488,10 @@ private struct DonePage: View {
                               subtitle: "Leave the secure field on this Mac, then try crossing again.")
         case .checkDisplays:
             return PageHeader(symbol: "display.2", title: "Check Your Displays",
-                              subtitle: "Open Settings, Displays to choose where the pointer should cross to \(name).")
+                              subtitle: "In Settings, Displays, choose an edge for \(name) that isn’t blocked by another Mac display.")
+        case .customEdge:
+            return PageHeader(symbol: "display.2", title: "Custom Seams Take Priority",
+                              subtitle: "Your saved edge won’t work with the current layout. Open Settings, Displays to check where to cross to \(name).")
         case .ready:
             return PageHeader(symbol: "checkmark.seal", title: "Ready to Cross",
                               subtitle: "Move the pointer across the screen edge to use your keyboard and mouse on \(name). Press **Control + Option + Esc** to come back.")
@@ -510,7 +516,7 @@ private struct DonePage: View {
                     }
                     if completion == .unpaired {
                         StatusLine(kind: .neutral, text: "No machine selected")
-                    } else if completion != .disconnected, let peer = flow.edgeTarget {
+                    } else if completion != .disconnected, let peer = flow.completionTarget {
                         StatusLine(kind: completion == .offline ? .warn : .good, text: "Paired with \(peer)")
                     }
                     if let edge = flow.savedEdge, completion != .unpaired, completion != .disconnected,

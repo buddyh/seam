@@ -279,15 +279,45 @@ private func atPairing() async -> (SetupFlow, FakePermissions, FakeBackend) {
     status.secureInput.active = true
     #expect(flow.completion(status: status) == .paused)
     status.secureInput.active = false
+    #expect(flow.completion(status: status) == .checkDisplays)
+    status.displays = [MonitorInfo(id: "internal", name: "Mac", x: 0, y: 0, width: 1600, height: 1000, primary: true)]
     #expect(flow.completion(status: status) == .ready)
     status.seams = [SeamRuleInfo(monitor: "main", edge: .right, peer: "Desk")]
     #expect(flow.completion(status: status) == .checkDisplays)
     status.seams[0].active = true
+    #expect(flow.completion(status: status) == .customEdge)
+    status.seams[0].edge = .left
+    #expect(flow.completion(status: status) == .ready)
+    status.displays.append(MonitorInfo(id: "aux", name: "Desk", x: -800, y: 0, width: 800, height: 1000))
+    #expect(flow.completion(status: status) == .checkDisplays)
+    status.displays[1].height = 450
+    status.seams[0].end = 0.45
+    #expect(flow.completion(status: status) == .checkDisplays)
+    status.seams[0].end = 0.9
     #expect(flow.completion(status: status) == .ready)
     status.seamsDecodeError = "Unreadable rules"
     #expect(flow.completion(status: status) == .checkDisplays)
     status.peers[0].fingerprint = "different"
     #expect(flow.completion(status: status) == .unpaired)
+}
+
+@MainActor @Test func setupExplainsWhichOtherMachineHasPriority() async {
+    let (flow, _, _) = await atPairing()
+    let a = PeerInfo(name: "Studio", addr: "192.0.2.1:7461")
+    let b = PeerInfo(name: "Laptop", addr: "192.0.2.2:7461")
+    var status = Status(name: "Mac", peers: [PeerInfo(name: "Incoming"), a, b])
+    flow.setPeers(status.peers)
+    flow.paired(name: b.name)
+    await flow.next(); await flow.next()
+    #expect(flow.completion(status: status) == .otherPrimary(a.name))
+    status.seams = [
+        SeamRuleInfo(monitor: "main", edge: .left, peer: "Incoming"),
+        SeamRuleInfo(monitor: "main", edge: .top, peer: b.name)
+    ]
+    #expect(flow.completion(status: status) == .offline)
+    status.peers = [b, a]
+    status.seams.insert(SeamRuleInfo(monitor: "main", edge: .right, peer: a.name), at: 0)
+    #expect(flow.completion(status: status) == .otherPrimary(a.name))
 }
 
 @MainActor @Test func aRerunUsesTheExistingPeerForTheEdge() async {
@@ -360,4 +390,13 @@ private func atPairing() async -> (SetupFlow, FakePermissions, FakeBackend) {
     #expect(flow.step == .done && flow.pairedPeer == "Desktop")
     #expect(flow.completion(status: Status(name: "Mac", peers: flow.knownPeers)) == .missingAddress)
     #expect(backend.edges.isEmpty)
+    flow.restart()
+    await flow.next(); flow.skip(); await flow.next()
+    #expect(flow.step == .pairing && flow.canSkip && !flow.canContinue)
+    flow.skip()
+    #expect(flow.completionTarget == "Desktop")
+    #expect(flow.completion(status: Status(name: "Mac", peers: flow.knownPeers)) == .missingAddress)
+    flow.setPeers([PeerInfo(name: "New", addr: "192.0.2.3:7461"), PeerInfo(name: "Desktop", fingerprint: "new")])
+    #expect(flow.completionTarget == "Desktop")
+    #expect(flow.completion(status: Status(name: "Mac", peers: flow.knownPeers)) == .unpaired)
 }

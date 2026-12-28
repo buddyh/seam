@@ -76,7 +76,7 @@ public final class SetupFlow {
     }
     /// The machine paired during this run.
     public private(set) var pairedPeer: String?
-    /// Dialable peers already in the config, from the daemon's status.
+    /// All saved peers, including incoming pairings without an address.
     public private(set) var knownPeers: [PeerInfo] = []
     /// The edge the person picks on the edge step.
     public var edge = "right"
@@ -114,27 +114,54 @@ public final class SetupFlow {
         edgePeer?.name ?? pairedPeer ?? knownPeers.first(where: { $0.addr != nil })?.name
     }
 
+    /// An incoming pairing can still be repaired even if it has no route yet.
+    public var completionTarget: String? { edgeTarget ?? knownPeers.first?.name }
+
     /// The steps this run shows, for the progress row.
     public var steps: [SetupStep] { SetupStep.allCases }
 
     /// Pairing can finish before a usable crossing exists.
     public enum Completion: Equatable, Sendable {
         case disconnected, unpaired, missingAddress, offline, inputOff, paused, checkDisplays, ready
+        case otherPrimary(String), customEdge
     }
 
     /// Re-evaluate while the helper or a display is reconnecting.
     public func completion(status: Status?) -> Completion {
         guard let status else { return .disconnected }
-        guard let name = edgeTarget,
+        guard let name = completionTarget,
               let peer = status.peers.first(where: { $0.name == name }),
               edgePeer == nil || peer.fingerprint == edgePeer?.fingerprint else { return .unpaired }
         guard peer.addr != nil else { return .missingAddress }
-        guard peer.connected else { return .offline }
+        guard status.seamsDecodeError == nil else { return .checkDisplays }
+        if !peer.connected {
+            // Mirror Daemon::dial_peer. A rule takes priority over the saved peer order.
+            let dialable = status.peers.filter { $0.addr != nil }.map(\.name)
+            let first = status.seams.first { dialable.contains($0.peer) }?.peer ?? dialable.first
+            if let first, first != name { return .otherPrimary(first) }
+            return .offline
+        }
         guard status.input else { return .inputOff }
         guard !status.secureInput.active else { return .paused }
         let zones = status.seams.filter { $0.peer == name }
-        let usable = zones.isEmpty ? peer.edge.flatMap(SeamEdge.init(rawValue:)) != nil : zones.contains(where: \.active)
-        return usable && status.seamsDecodeError == nil ? .ready : .checkDisplays
+        if zones.isEmpty {
+            guard let edge = peer.edge.flatMap(SeamEdge.init(rawValue:)),
+                  savedEdge == nil || edge.rawValue == savedEdge else { return .checkDisplays }
+            let usable = status.displays.contains {
+                !ArrangementLayout.exposedIntervals(for: $0, edge: edge, in: status.displays).isEmpty
+            }
+            return usable ? .ready : .checkDisplays
+        }
+        // A monitor can be online with part or all of this edge behind another display.
+        let usable = zones.filter { zone in
+            guard zone.active,
+                  let monitor = ArrangementLayout.resolveLocalMonitor(zone.monitor, in: status.displays) else { return false }
+            let exposed = ArrangementLayout.exposedIntervals(for: monitor, edge: zone.edge, in: status.displays)
+            return exposed.contains { max($0.lowerBound, zone.start) < min($0.upperBound, zone.end) }
+        }
+        guard !usable.isEmpty else { return .checkDisplays }
+        if let savedEdge, !usable.contains(where: { $0.edge.rawValue == savedEdge }) { return .customEdge }
+        return .ready
     }
 
     // MARK: inputs
@@ -260,7 +287,10 @@ public final class SetupFlow {
         case .microphone:
             micChoice = nil
             step = .pairing
-        case .pairing: step = .done
+        case .pairing:
+            let target = completionTarget
+            edgePeer = knownPeers.first { $0.name == target }
+            step = .done
         default: break
         }
     }
