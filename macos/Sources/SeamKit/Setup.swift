@@ -110,9 +110,9 @@ public final class SetupFlow {
     }
 
     /// The peer whose edge the edge step sets: the one paired now, else the
-    /// first dialable one from before.
+    /// first connected or dialable one from before.
     public var edgeTarget: String? {
-        edgePeer?.name ?? pairedPeer ?? knownPeers.first(where: { $0.addr != nil })?.name
+        edgePeer?.name ?? pairedPeer ?? knownPeers.first(where: { ($0.connected || $0.addr != nil) })?.name
     }
 
     /// An incoming pairing can still be repaired even if it has no route yet.
@@ -137,7 +137,7 @@ public final class SetupFlow {
     /// Pairing can finish before a usable crossing exists.
     public enum Completion: Equatable, Sendable {
         case disconnected, unpaired, missingAddress, offline, inputOff, paused, checkDisplays, ready
-        case otherPrimary(String), customEdge, unreadableRules, missingDestination
+        case remoteInputOff, customEdge, unreadableRules, missingDestination
     }
 
     /// Re-evaluate while the helper or a display is reconnecting.
@@ -146,27 +146,35 @@ public final class SetupFlow {
         guard let name = completionTarget,
               let peer = status.peers.first(where: { $0.name == name }), matchesPairing(peer),
               edgePeer == nil || peer.fingerprint == edgePeer?.fingerprint else { return .unpaired }
-        guard peer.addr != nil else { return .missingAddress }
+        guard peer.connected || peer.addr != nil else { return .missingAddress }
         guard status.seamsDecodeError == nil else { return .unreadableRules }
-        // Daemon::dial_peer chooses a name. Multiple names can share one connection.
-        let dialable = status.peers.filter { $0.addr != nil }.map(\.name)
-        let first = status.seams.first { dialable.contains($0.peer) }?.peer ?? dialable.first
-        if let first, first != name { return .otherPrimary(first) }
         guard status.input else { return .inputOff }
         let zones = status.seams.filter { $0.peer == name }
-        // With input enabled, the Mac waits for a route before dialing.
         guard !zones.isEmpty || peer.edge != nil else { return .checkDisplays }
         guard peer.connected else { return .offline }
+        guard peer.acceptsInput != false else { return .remoteInputOff }
+        if zones.isEmpty, status.peers.prefix(while: { $0.name != name }).contains(where: { other in
+            other.connected && other.acceptsInput != false && other.edge == peer.edge
+                && !status.seams.contains(where: { $0.peer == other.name })
+        }) { return .checkDisplays }
         guard !status.secureInput.active else { return .paused }
-        return crossing(for: peer, zones: zones, displays: status.displays)
+        return crossing(for: peer, zones: zones, status: status)
     }
 
-    private func crossing(for peer: PeerInfo, zones: [SeamRuleInfo], displays: [MonitorInfo]) -> Completion {
+    private func crossing(for peer: PeerInfo, zones: [SeamRuleInfo], status: Status) -> Completion {
+        let displays = status.displays
         if zones.isEmpty {
             guard let edge = peer.edge.flatMap(SeamEdge.init(rawValue:)),
                   savedEdge == nil || edge.rawValue == savedEdge else { return .checkDisplays }
-            let usable = displays.contains {
-                !ArrangementLayout.exposedIntervals(for: $0, edge: edge, in: displays).isEmpty
+            let usable = displays.contains { display in
+                // Active explicit zones win before any legacy edge.
+                let reserved = status.seams.filter {
+                    $0.active && $0.edge == edge
+                        && ArrangementLayout.resolveLocalMonitor($0.monitor, in: displays)?.id == display.id
+                }.map { ($0.start, $0.end) }
+                return !ArrangementLayout.exposedIntervals(
+                    for: display, edge: edge, in: displays, reserved: reserved
+                ).isEmpty
             }
             return usable ? .ready : .checkDisplays
         }
@@ -242,11 +250,11 @@ public final class SetupFlow {
         case .microphone: return !wantsMic || microphone == .granted
         case .pairing:
             guard let target = edgeTarget else { return false }
-            return knownPeers.contains { $0.name == target && matchesPairing($0) && $0.addr != nil }
+            return knownPeers.contains { $0.name == target && matchesPairing($0) && ($0.connected || $0.addr != nil) }
         case .edge:
             guard let edgePeer else { return false }
             return knownPeers.contains {
-                $0.name == edgePeer.name && $0.fingerprint == edgePeer.fingerprint && $0.addr != nil
+                $0.name == edgePeer.name && $0.fingerprint == edgePeer.fingerprint && ($0.connected || $0.addr != nil)
             }
         }
     }

@@ -148,7 +148,7 @@ struct PairSheet: View {
             .pickerStyle(.segmented).labelsHidden()
 
             if mode == .dial {
-                Text("Run this on Linux, then enter its address here within two minutes.")
+                Text("On another Mac, choose Pair a Machine → Listen. On Linux, run the command below. Enter its address here within two minutes.")
                     .font(.callout).foregroundStyle(.secondary)
                 Text("seam pair --accept")
                     .font(.system(.body, design: .monospaced))
@@ -158,7 +158,7 @@ struct PairSheet: View {
                     .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
                 Form {
                     TextField("Address", text: $addr, prompt: Text("Host name or IP, e.g. 192.0.2.10"))
-                        .help("Use the Linux host or IP, optionally followed by its Seam port (default 7461).")
+                        .help("Use the other machine’s host or IP, optionally followed by its Seam port (default 7461).")
                     TextField("Save as", text: $name, prompt: Text("Optional"))
                     if !embedded {
                         Picker("Screen edge", selection: $edge) {
@@ -171,7 +171,7 @@ struct PairSheet: View {
                 }
                 .formStyle(.columns)
             } else {
-                Text("This Mac will listen for two minutes. On the other machine, run `seam pair` followed by this Mac’s address.")
+                Text("This Mac will listen for two minutes. On the other Mac, choose Connect and enter this Mac’s address. On both Macs, edit the peer in Settings, Peers to allow control and choose an edge.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             if model.connection != .connected {

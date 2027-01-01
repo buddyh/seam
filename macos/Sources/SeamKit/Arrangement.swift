@@ -76,6 +76,7 @@ public struct MonitorInfo: Sendable, Codable, Equatable, Identifiable {
 public enum SeamRuleStatus: String, Sendable, Codable, Equatable {
     case active
     case sourceDisconnected = "source_disconnected"
+    case inputOff = "input_off"
     case peerOffline = "peer_offline"
     case targetDisconnected = "target_disconnected"
 
@@ -83,6 +84,7 @@ public enum SeamRuleStatus: String, Sendable, Codable, Equatable {
         switch self {
         case .active: "Active"
         case .sourceDisconnected: "Mac display disconnected"
+        case .inputOff: "Peer input off"
         case .peerOffline: "Peer offline"
         case .targetDisconnected: "Peer display disconnected"
         }
@@ -491,12 +493,13 @@ public enum ArrangementLayout {
     public static func exposedIntervals(
         for mon: MonitorInfo,
         edge: SeamEdge,
-        in displays: [MonitorInfo]
+        in displays: [MonitorInfo],
+        reserved: [(Double, Double)] = []
     ) -> [ClosedRange<Double>] {
         let edgeLen = edge.isHorizontal ? mon.width : mon.height
         guard edgeLen > eps else { return [] }
 
-        var blocked: [(Double, Double)] = []
+        var blocked = reserved
         for other in displays where other.id != mon.id {
             let touchesEdge: Bool
             let rawLo: Double
@@ -770,21 +773,20 @@ public enum ArrangementLayout {
         )
     }
 
-    /// Dialable peers with a legacy `edge` that do not yet have any explicit seams.
+    /// Peers with a legacy `edge` that do not yet have any explicit seams.
     public static func legacyFallbackPeers(
         explicitSeams: [SeamRuleInfo],
         peers: [PeerInfo]
     ) -> [PeerInfo] {
         let peersWithExplicit = Set(explicitSeams.map(\.peer))
         return peers.filter {
-            $0.addr != nil
-                && ($0.edge.flatMap(SeamEdge.init(rawValue:)) != nil)
+            ($0.edge.flatMap(SeamEdge.init(rawValue:)) != nil)
                 && !peersWithExplicit.contains($0.name)
         }
     }
 
     /// Returns the effective rules to preview on the canvas: all `explicitSeams`
-    /// followed by a per-peer legacy fallback rule for each dialable peer that
+    /// followed by a per-peer legacy fallback rule for each peer that
     /// has a legacy `edge` and no explicit seams (matching daemon per-peer fallback).
     public static func effectivePreviewRules(
         explicitSeams: [SeamRuleInfo],

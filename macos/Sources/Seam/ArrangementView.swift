@@ -16,7 +16,6 @@ struct ArrangementTab: View {
 
     private var localDisplays: [MonitorInfo] { model.status?.displays ?? [] }
     private var peers: [PeerInfo] { model.status?.peers ?? [] }
-    private var dialablePeers: [PeerInfo] { peers.filter { $0.addr != nil } }
     private var savedSeams: [SeamRuleInfo] { model.status?.seams ?? [] }
     private var seamsDecodeError: String? { model.status?.seamsDecodeError }
     private var hasDecodeError: Bool { seamsDecodeError != nil }
@@ -47,21 +46,6 @@ struct ArrangementTab: View {
                 ? (idx, rule)
                 : nil
         }
-    }
-
-    private var distinctDraftPeers: [String] {
-        var seen = Set<String>()
-        var ordered: [String] = []
-        for rule in drafts where seen.insert(rule.peer).inserted {
-            ordered.append(rule.peer)
-        }
-        return ordered
-    }
-
-    private var primaryDialablePeerName: String? {
-        distinctDraftPeers.first { name in
-            peers.first(where: { $0.name == name })?.addr != nil
-        } ?? distinctDraftPeers.first
     }
 
     var body: some View {
@@ -137,17 +121,14 @@ struct ArrangementTab: View {
 
                         if let idx = selectedIndex, drafts.indices.contains(idx) {
                             let activeRule = drafts[idx]
-                            let canPromote = distinctDraftPeers.count > 1 && activeRule.peer != distinctDraftPeers.first
                             SeamInspector(
                                 index: idx,
                                 rule: $drafts[idx],
                                 localDisplays: localDisplays,
-                                peers: dialablePeers.isEmpty ? peers : dialablePeers,
+                                peers: peers,
                                 showDestinationSpan: $showDestinationSpan,
-                                canPromotePeer: canPromote,
                                 isDraft: !savedSeams.contains { $0.matchesRule(activeRule) },
                                 disabled: hasDecodeError,
-                                onPromotePeer: { promotePeerToPrimary(activeRule.peer, selectedRuleIndex: idx) },
                                 onRemove: { removeSeam(at: idx) },
                                 onMutate: handleMutation
                             )
@@ -407,16 +388,7 @@ struct ArrangementTab: View {
                 }
             }
 
-            if distinctDraftPeers.count > 1, let primary = primaryDialablePeerName {
-                HStack(spacing: 6) {
-                    Image(systemName: "info.circle")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text("Seam connects to one active peer at a time, prioritizing the first dialable peer (\(primary)).")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
+
         }
     }
 
@@ -664,30 +636,9 @@ struct ArrangementTab: View {
         handleMutation()
     }
 
-    private func promotePeerToPrimary(_ peerName: String, selectedRuleIndex: Int) {
-        guard drafts.indices.contains(selectedRuleIndex) else { return }
-        var matching: [(Int, SeamRuleInfo)] = []
-        var others: [(Int, SeamRuleInfo)] = []
-        for (idx, rule) in drafts.enumerated() {
-            if rule.peer == peerName {
-                matching.append((idx, rule))
-            } else {
-                others.append((idx, rule))
-            }
-        }
-        let reordered = matching + others
-        drafts = reordered.map(\.1)
-        if let newPos = reordered.firstIndex(where: { $0.0 == selectedRuleIndex }) {
-            selectedIndex = newPos
-        } else {
-            selectedIndex = 0
-        }
-        handleMutation()
-    }
-
     private func addSeam() {
         let main = localDisplays.first(where: \.primary) ?? localDisplays.first
-        let targetPeer = dialablePeers.first ?? peers.first
+        let targetPeer = peers.first(where: { $0.connected }) ?? peers.first
         guard let targetPeer else { return }
 
         // Prefer an exposed outer edge on the main display that does not already have a seam.
@@ -770,7 +721,7 @@ struct ArrangementTab: View {
     private func statusColor(for r: SeamRuleInfo) -> Color {
         let monOk = ArrangementLayout.resolveLocalMonitor(r.monitor, in: localDisplays) != nil
         let peerInfo = peers.first(where: { $0.name == r.peer })
-        let peerOk = peerInfo?.connected == true
+        let peerOk = peerInfo?.connected == true && peerInfo?.acceptsInput != false
         let remoteMonOk = ArrangementLayout.isRemoteMonitorOnline(r.peerMonitor, in: peerInfo)
         if !monOk { return .orange }
         if !peerOk { return .secondary.opacity(0.6) }
@@ -785,6 +736,7 @@ struct ArrangementTab: View {
             return "peer missing"
         }
         if !peerInfo.connected { return "peer offline" }
+        if peerInfo.acceptsInput == false { return "peer input off" }
         if !ArrangementLayout.isRemoteMonitorOnline(r.peerMonitor, in: peerInfo) {
             return "peer display disconnected"
         }
@@ -1812,10 +1764,8 @@ private struct SeamInspector: View {
     let localDisplays: [MonitorInfo]
     let peers: [PeerInfo]
     @Binding var showDestinationSpan: Bool
-    let canPromotePeer: Bool
     let isDraft: Bool
     let disabled: Bool
-    let onPromotePeer: () -> Void
     let onRemove: () -> Void
     let onMutate: () -> Void
 
@@ -1841,6 +1791,7 @@ private struct SeamInspector: View {
         if !selectedPeer.connected {
             return ("Peer offline", .secondary)
         }
+        if selectedPeer.acceptsInput == false { return ("Peer input off", .orange) }
         if !ArrangementLayout.isRemoteMonitorOnline(rule.peerMonitor, in: selectedPeer) {
             return ("Peer display disconnected", .orange)
         }
@@ -1884,12 +1835,6 @@ private struct SeamInspector: View {
                         )
                     )
                 Spacer(minLength: 8)
-                if canPromotePeer {
-                    Button("Make Primary", action: onPromotePeer)
-                        .controlSize(.small)
-                        .disabled(disabled)
-                        .help("Move \(rule.peer) seams to the top so Seam prioritizes this peer")
-                }
                 Button(role: .destructive, action: onRemove) {
                     Label("Remove", systemImage: "trash")
                 }

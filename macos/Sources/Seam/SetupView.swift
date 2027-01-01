@@ -195,7 +195,7 @@ private struct WelcomePage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             PageHeader(symbol: "display.2", title: "Welcome to Seam",
-                       subtitle: "Move the pointer across a screen edge to use this Mac’s keyboard and mouse on Linux. Press **Control + Option + Esc** to return to this Mac.")
+                       subtitle: "Move the pointer across a screen edge to use this Mac’s keyboard and mouse on another Mac or a Linux machine. Press **Control + Option + Esc** to return to this Mac.")
             GroupBox {
                 VStack(alignment: .leading, spacing: 12) {
                     checklistRow("Allow Accessibility to share the keyboard and mouse", symbol: "hand.raised")
@@ -206,7 +206,7 @@ private struct WelcomePage: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8)
             }
-            Text("The Linux machine needs Hyprland. [Install Seam on Linux](https://github.com/buddyh/seam#linux) before pairing. You can finish later from this Mac’s menu bar.")
+            Text("Install Seam on both Macs, or use Linux with Hyprland. [Install Seam on Linux](https://github.com/buddyh/seam#linux) before pairing. You can finish later from this Mac’s menu bar.")
                 .font(.callout).foregroundStyle(.secondary)
         }
     }
@@ -312,7 +312,7 @@ private struct PairingPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            PageHeader(symbol: "link", title: "Pair with Linux",
+            PageHeader(symbol: "link", title: "Pair a Machine",
                        subtitle: "Confirm only if all six digits match on both screens.")
             if model.setup.pairedPeer == nil, let known = model.setup.edgeTarget {
                 StatusLine(kind: .good, text: "Already paired with \(known). Continue, or pair another machine.")
@@ -322,7 +322,7 @@ private struct PairingPage: View {
                 Text("Waiting for the helper to confirm \(name)’s identity. If it changed, pair again.")
                     .font(.callout).foregroundStyle(.secondary)
             } else if let name = model.setup.completionTarget,
-                      let peer = model.setup.knownPeers.first(where: { $0.name == name }), peer.addr == nil {
+                      let peer = model.setup.knownPeers.first(where: { $0.name == name }), peer.addr == nil, !peer.connected {
                 SetupPeerAddress(model: model, name: name)
                     .id(peer.fingerprint)
             }
@@ -343,10 +343,10 @@ private struct SetupPeerAddress: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Add \(name)’s address").font(.headline)
-                Text("This Mac needs the Linux machine’s IP address and Seam port to connect to it.")
+                Text("Another Mac can connect to you. To initiate the connection here, enter the other machine’s IP address and Seam port.")
                     .font(.callout).foregroundStyle(.secondary)
                 HStack {
-                    TextField("Linux machine address", text: $address, prompt: Text("192.0.2.10:7461"))
+                    TextField("Machine address", text: $address, prompt: Text("192.0.2.10:7461"))
                         .textFieldStyle(.roundedBorder)
                         .labelsHidden()
                         .disabled(saving)
@@ -381,7 +381,7 @@ private struct EdgePage: View {
         let peer: String = flow.edgeTarget ?? "the other machine"
         VStack(alignment: .leading, spacing: 12) {
             PageHeader(symbol: "rectangle.split.2x1", title: "Where Is \(peer)?",
-                       subtitle: "Choose the edge you’ll cross to reach this Linux screen.")
+                       subtitle: "Choose the edge you’ll cross to reach the other screen.")
             HStack(spacing: 12) {
                 EdgeChoice(edge: "left", peer: peer, selected: flow.edge == "left") { flow.edge = "left" }
                 EdgeChoice(edge: "right", peer: peer, selected: flow.edge == "right") { flow.edge = "right" }
@@ -463,23 +463,23 @@ private struct DonePage: View {
     private var completion: SetupFlow.Completion { flow.completion(status: model.status) }
 
     private var header: PageHeader {
-        let name = flow.completionTarget ?? "Linux"
+        let name = flow.completionTarget ?? "the other machine"
         switch completion {
         case .disconnected:
             return PageHeader(symbol: "clock", title: "Waiting for Seam",
                               subtitle: "Check the menu bar. If Seam stays offline, open Settings, About to check the helper.")
         case .unpaired:
             return PageHeader(symbol: "link", title: "Pair When You’re Ready",
-                              subtitle: "Choose **Finish**. On Linux, run `seam pair --accept`. Then choose **Pair a Machine** in the Mac menu bar and compare the codes.")
+                              subtitle: "Choose **Finish**. Choose **Pair a Machine** on both Macs. Use **Listen** on one and **Connect** on the other. On Linux, run `seam pair --accept`.")
         case .missingAddress:
-            return PageHeader(symbol: "network", title: "Add the Linux Address",
-                              subtitle: "In Settings, Peers, edit \(name) and add its IP address and port. Then choose a screen edge.")
-        case .otherPrimary(let primary):
-            return PageHeader(symbol: "display.2", title: "Seam Connects to \(primary) First",
-                              subtitle: "In Settings, Displays, add or select a seam for \(name). Choose **Make Primary** if shown, then **Apply**.")
+            return PageHeader(symbol: "network", title: "Waiting for a Connection",
+                              subtitle: "Connect from the other Mac, or add its IP address and port in Settings, Peers.")
         case .offline:
             return PageHeader(symbol: "wifi.exclamationmark", title: "Waiting for \(name)",
-                              subtitle: "Make sure Seam is running on Linux. Check the address in Settings, Peers if it stays offline.")
+                              subtitle: "Make sure Seam is running on both machines. Check the address in Settings, Peers if it stays offline.")
+        case .remoteInputOff:
+            return PageHeader(symbol: "keyboard", title: "Allow Control on the Other Mac",
+                              subtitle: "On \(name), open Settings, Peers and edit this Mac. Enable **Allow control of this Mac**. For both directions, do this on both Macs.")
         case .inputOff:
             return PageHeader(symbol: "keyboard", title: "Input Sharing Is Off",
                               subtitle: "You can use clipboard and audio sharing while your keyboard and mouse stay on this Mac.")
@@ -490,7 +490,7 @@ private struct DonePage: View {
             return PageHeader(symbol: "display.2", title: "Check Your Displays",
                               subtitle: "In Settings, Displays, add or edit a seam to \(name). Choose an open edge on a connected Mac display.")
         case .missingDestination:
-            return PageHeader(symbol: "display.trianglebadge.exclamationmark", title: "Linux Display Disconnected",
+            return PageHeader(symbol: "display.trianglebadge.exclamationmark", title: "Peer Display Disconnected",
                               subtitle: "Reconnect the display on \(name), or open Settings, Displays and choose a connected destination.")
         case .unreadableRules:
             return PageHeader(symbol: "exclamationmark.triangle", title: "Can’t Read Your Saved Seams",
