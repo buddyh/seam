@@ -34,8 +34,8 @@
 //!   changes are still consumed and dropped, so turning it on never sends
 //!   something copied earlier.
 //!
-//! The boards assume one peer at a time: the "last handled" marker is shared
-//! by the whole process.
+//! All Mac connections subscribe to one pasteboard reader. Only local copies
+//! fan out. Incoming writes are serialized and never relayed to another peer.
 //!
 //! Every item sent or applied is also recorded in the clipboard history (see
 //! [`history`]), which the control API lists and copies back.
@@ -217,7 +217,7 @@ pub async fn run_platform(
     rec: Recorder,
 ) {
     #[cfg(target_os = "macos")]
-    let board = mac::MacBoard::open();
+    let board = mac::Subscription::open();
     #[cfg(target_os = "linux")]
     let board = linux::WaylandBoard::open().await;
     match board {

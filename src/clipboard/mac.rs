@@ -364,6 +364,83 @@ fn set_named(name: Option<&str>, item: &Item) -> Result<()> {
     })
 }
 
+// One owner of changeCount, even when several authenticated sessions overlap.
+// The last subscriber dropping closes the write queue and retires the reader.
+use std::sync::{Arc, Weak};
+use tokio::sync::{broadcast, mpsc, oneshot};
+
+type Write = (Item, oneshot::Sender<Result<()>>);
+struct Hub {
+    copies: broadcast::Sender<Arc<Item>>,
+    writes: mpsc::Sender<Write>,
+}
+
+pub struct Subscription {
+    hub: Arc<Hub>,
+    copies: broadcast::Receiver<Arc<Item>>,
+}
+
+impl Subscription {
+    pub fn open() -> Result<Self> {
+        static LIVE: Mutex<Weak<Hub>> = Mutex::new(Weak::new());
+        let mut current = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        let hub = match current.upgrade() {
+            Some(hub) => hub,
+            None => {
+                let hub = Hub::start(MacBoard::open()?);
+                *current = Arc::downgrade(&hub);
+                hub
+            }
+        };
+        Ok(hub.subscribe())
+    }
+}
+
+impl Hub {
+    fn subscribe(self: &Arc<Self>) -> Subscription {
+        Subscription { copies: self.copies.subscribe(), hub: self.clone() }
+    }
+
+    fn start(mut board: impl Board + 'static) -> Arc<Self> {
+        let (writes, mut rx) = mpsc::channel::<Write>(2);
+        let (copies, _) = broadcast::channel(2);
+        let hub = Arc::new(Self { copies: copies.clone(), writes });
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    request = rx.recv() => {
+                        let Some((item, reply)) = request else { break };
+                        if !reply.is_closed() { let _ = reply.send(board.write(&item).await); }
+                    }
+                    copy = board.next_local() => {
+                        let Some(item) = copy else { break };
+                        let _ = copies.send(Arc::new(item));
+                    }
+                }
+            }
+        });
+        hub
+    }
+}
+
+impl Board for Subscription {
+    async fn next_local(&mut self) -> Option<Item> {
+        loop {
+            match self.copies.recv().await {
+                Ok(item) => return Some(Arc::unwrap_or_clone(item)),
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => return None,
+            }
+        }
+    }
+    async fn write(&mut self, item: &Item) -> Result<()> {
+        let (reply, done) = oneshot::channel();
+        self.hub.writes.send((item.clone(), reply)).await.map_err(|_| anyhow::anyhow!("clipboard stopped"))?;
+        done.await?
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,6 +526,29 @@ mod tests {
 
     async fn next(b: &mut MacBoard, ms: u64) -> Option<Item> {
         tokio::time::timeout(Duration::from_millis(ms), b.next_local()).await.ok().flatten()
+    }
+
+    #[tokio::test]
+    async fn two_peers_get_local_copies_without_relay_or_echo() {
+        let p = Private::new();
+        let board = MacBoard::with(p.board.name.clone(), p.board.handled);
+        assert_eq!(board.poll(), None);
+        let hub = Hub::start(board);
+        let (mut a, mut b) = (hub.subscribe(), hub.subscribe());
+        p.copy("local", &[]);
+        for client in [&mut a, &mut b] {
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(2), client.next_local()).await.unwrap(),
+                Some(Item::Text("local".into()))
+            );
+        }
+        a.write(&Item::Text("remote".into())).await.unwrap();
+        p.copy("hidden", &[SECRET_TYPES[0]]);
+        tokio::select! {
+            _=a.next_local()=>panic!("echo"),
+            _=b.next_local()=>panic!("relayed"),
+            _=tokio::time::sleep(Duration::from_millis(500))=>{}
+        }
     }
 
     #[tokio::test]
