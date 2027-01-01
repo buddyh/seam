@@ -381,7 +381,7 @@ pub mod testing {
             features: Default::default(),
             clipboard: Default::default(),
             audio: Default::default(),
-            peers: vec![Peer { name: "peer".into(), fingerprint, addr: None, edge: None }],
+            peers: vec![Peer { allow_control: false, name: "peer".into(), fingerprint, addr: None, edge: None }],
             seams: vec![],
         }
     }
@@ -423,7 +423,7 @@ mod tests {
     }
 
     fn peer(name: &str, id: &Identity) -> Peer {
-        Peer { name: name.into(), fingerprint: id.fingerprint(), addr: None, edge: None }
+        Peer { allow_control: false, name: name.into(), fingerprint: id.fingerprint(), addr: None, edge: None }
     }
 
     #[test]

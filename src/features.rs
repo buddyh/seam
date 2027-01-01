@@ -56,6 +56,12 @@ pub struct Ctx {
 /// Channels register even while disabled and watch `env.features`, so a
 /// toggle (from the control API) takes effect without reconnecting.
 pub fn start(ctx: &Ctx, router: &mut Router) -> Tasks {
+    let mut tasks = clipboard(ctx, router);
+    audio(ctx, router, &mut tasks);
+    tasks
+}
+
+pub fn clipboard(ctx: &Ctx, router: &mut Router) -> Tasks {
     let mut tasks = Tasks::default();
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
@@ -64,8 +70,11 @@ pub fn start(ctx: &Ctx, router: &mut Router) -> Tasks {
         let rec = crate::clipboard::Recorder { clips: ctx.env.clips.clone(), peer: ctx.peer.clone() };
         tasks.push(tokio::spawn(crate::clipboard::run_platform(conn, features, streams, rec)));
     }
-    crate::calls::start(ctx, router, &mut tasks);
-    crate::mic::start(ctx, router, &mut tasks);
-    crate::speakers::start(ctx, router, &mut tasks);
     tasks
+}
+
+pub fn audio(ctx: &Ctx, router: &mut Router, tasks: &mut Tasks) {
+    crate::calls::start(ctx, router, tasks);
+    crate::mic::start(ctx, router, tasks);
+    crate::speakers::start(ctx, router, tasks);
 }

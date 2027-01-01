@@ -89,6 +89,15 @@ pub enum Msg {
     TakeBack {
         epoch: u64,
     },
+    /// Mac listeners reply with this instead of Screen. The dialer then
+    /// sends its own snapshot. Linux peers continue to see only v3 frames.
+    MacScreen {
+        layout: crate::layout::MonitorLayout,
+        input: bool,
+    },
+    MacRepeat {
+        code: u16,
+    },
 }
 
 /// Pointer motion datagram, absolute in the receiver's layout.

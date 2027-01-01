@@ -46,6 +46,8 @@ pub struct PeerChange {
 }
 
 struct Live {
+    audio: bool,
+    input: bool,
     fingerprint: String,
     conn: quinn::Connection,
 }
@@ -55,6 +57,7 @@ struct Inner {
     live: Vec<Live>,
     /// The peer that currently receives the keyboard and mouse.
     focus: Option<String>,
+    receiving: Option<String>,
     /// Set while an app holds Secure Event Input (Mac source only).
     secure_input: Option<crate::secure_input::Holder>,
     /// An edge hit was refused while this holder had secure input.
@@ -140,6 +143,7 @@ impl Daemon {
                 cfg,
                 live: Vec::new(),
                 focus: None,
+                receiving: None,
                 secure_input: None,
                 secure_blocked: false,
                 local_displays: Vec::new(),
@@ -157,6 +161,7 @@ impl Daemon {
     }
 
     /// What the channels read: live features and whether focus is remote.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn env(&self) -> Env {
         Env {
             features: self.features.subscribe(),
@@ -255,16 +260,9 @@ impl Daemon {
         self.lock().cfg.listen
     }
 
-    /// The peer the source dials: prefers a peer referenced by an explicit
-    /// seam, otherwise the first peer with an address.
-    pub fn dial_peer(&self) -> Option<Peer> {
-        let g = self.lock();
-        for s in &g.cfg.seams {
-            if let Some(p) = g.cfg.peers.iter().find(|p| p.name == s.peer && p.addr.is_some()) {
-                return Some(p.clone());
-            }
-        }
-        g.cfg.peers.iter().find(|p| p.addr.is_some()).cloned()
+    #[cfg(target_os = "macos")]
+    pub fn displays(&self) -> Vec<Monitor> {
+        self.lock().local_displays.clone()
     }
 
     /// Subscribes to live peer + seam routing updates.
@@ -273,8 +271,7 @@ impl Daemon {
         self.routing.subscribe()
     }
 
-    /// Current snapshot of peers and seam rules.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg(test)]
     pub fn routing_snapshot(&self) -> (Vec<Peer>, Vec<SeamRule>) {
         self.routing.borrow().clone()
     }
@@ -324,10 +321,16 @@ impl Daemon {
     }
 
     /// Records a live connection. Keep the guard for as long as it lives.
-    pub fn connected(self: &Arc<Self>, fingerprint: &str, conn: quinn::Connection) -> ConnGuard {
+    pub fn connected(
+        self: &Arc<Self>,
+        fingerprint: &str,
+        conn: quinn::Connection,
+        audio: bool,
+        input: bool,
+    ) -> ConnGuard {
         let fingerprint = fingerprint.to_ascii_lowercase();
         let stable_id = conn.stable_id();
-        self.lock().live.push(Live { fingerprint: fingerprint.clone(), conn });
+        self.lock().live.push(Live { fingerprint: fingerprint.clone(), conn, audio, input });
         self.bump();
         ConnGuard { daemon: self.clone(), fingerprint, stable_id }
     }
@@ -343,6 +346,12 @@ impl Daemon {
             }
             self.remote.send_replace(g.focus.is_some());
         }
+        self.bump();
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn receiving(&self, peer: Option<String>) {
+        self.lock().receiving = peer;
         self.bump();
     }
 
@@ -378,7 +387,10 @@ impl Daemon {
 
     /// Asks the daemon to take input back. Returns whether focus was remote.
     pub fn force_local(&self) -> bool {
-        let was_remote = self.lock().focus.is_some();
+        let was_remote = {
+            let g = self.lock();
+            g.focus.is_some() || g.receiving.is_some()
+        };
         self.force_local.send_modify(|n| *n += 1);
         was_remote
     }
@@ -475,9 +487,10 @@ impl Daemon {
                     }
                 }
             }
+            let allow_control = old.as_ref().is_some_and(|p| p.allow_control);
             let (addr, edge) =
                 (peer.addr.or(old.as_ref().and_then(|o| o.addr)), peer.edge.or(old.and_then(|o| o.edge)));
-            cfg.peers.push(Peer { name: saved.clone(), fingerprint: fp.clone(), addr, edge });
+            cfg.peers.push(Peer { allow_control, name: saved.clone(), fingerprint: fp.clone(), addr, edge });
             Ok(())
         })?;
         self.bump();
@@ -491,17 +504,27 @@ impl Daemon {
         name: &str,
         addr: Option<Option<SocketAddr>>,
         edge: Option<Option<Edge>>,
+        control: Option<(&str, bool)>,
     ) -> Result<PeerChange> {
         if self.peer(name).is_none() {
             bail!("no peer named {name:?}");
         }
         self.edit_config(|cfg| {
-            if let Some(p) = cfg.peers.iter_mut().find(|p| p.name == name) {
-                if let Some(a) = addr {
-                    p.addr = a;
+            let Some(p) = cfg.peers.iter_mut().find(|p| p.name == name) else {
+                bail!("no peer named {name:?}");
+            };
+            if let Some(a) = addr {
+                p.addr = a;
+            }
+            if let Some(e) = edge {
+                p.edge = e;
+            }
+            if let Some((key, allow)) = control {
+                if !p.fingerprint.eq_ignore_ascii_case(key) {
+                    bail!("peer identity changed");
                 }
-                if let Some(e) = edge {
-                    p.edge = e;
+                for alias in cfg.peers.iter_mut().filter(|p| p.fingerprint.eq_ignore_ascii_case(key)) {
+                    alias.allow_control = allow;
                 }
             }
             Ok(())
@@ -546,6 +569,9 @@ impl Daemon {
                     "addr": p.addr,
                     "edge": p.edge,
                     "connected": live.is_some(),
+                    "audio_peer": live.is_some_and(|l| l.audio),
+                    "allow_control": p.allow_control,
+                    "accepts_input": live.map(|l| l.input),
                     "remote_addr": live.map(|l| l.conn.remote_address()),
                     "latency_ms": live.map(|l| (l.conn.rtt().as_secs_f64() * 1000.0).round()),
                     "monitors": monitors,
@@ -560,7 +586,11 @@ impl Daemon {
                 let peer_fp = g.cfg.peers.iter().find(|p| p.name == s.peer).map(|p| p.fingerprint.to_ascii_lowercase());
                 let connected = peer_fp.as_deref().is_some_and(|fp| g.live.iter().any(|l| l.fingerprint == fp));
                 let peer_layout = peer_fp.as_deref().and_then(|fp| g.peer_monitors.get(fp));
-                let st = rule_status(s, &g.local_displays, connected, peer_layout);
+                let st = if peer_fp.as_ref().is_some_and(|fp| g.live.iter().any(|l| &l.fingerprint == fp && !l.input)) {
+                    crate::layout::SeamStatus::InputOff
+                } else {
+                    rule_status(s, &g.local_displays, connected, peer_layout)
+                };
                 json!({
                     "monitor": s.monitor,
                     "monitor_name": s.monitor_name,
@@ -596,6 +626,7 @@ impl Daemon {
             "peers": peers,
             "seams": seams,
             "focus": focus,
+            "receiving_from": g.receiving,
             "secure_input": secure_input,
             "features": *self.features.borrow(),
             "audio": self.audio_status(),
@@ -642,6 +673,7 @@ pub mod testing {
 
     pub fn peer(name: &str) -> Peer {
         Peer {
+            allow_control: false,
             name: name.into(),
             fingerprint: "cd".repeat(32),
             addr: Some("192.0.2.2:7461".parse().unwrap()),
@@ -767,19 +799,33 @@ mod tests {
     }
 
     #[test]
+    fn incoming_control_follows_the_pinned_key_across_aliases() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = daemon(dir.path(), vec![peer("first"), peer("other")]);
+        let fp = &"CD".repeat(32);
+        assert!(d.peer_update("other", None, None, Some(("wrong", true))).is_err());
+        assert!(!d.peer("other").unwrap().allow_control);
+        d.peer_update("other", None, None, Some((fp, true))).unwrap();
+        assert!(d.peer("first").unwrap().allow_control);
+        d.peer_update("first", None, None, Some((fp, false))).unwrap();
+        let saved = Config::load_from(&dir.path().join("config.toml")).unwrap();
+        assert!(saved.peers.iter().all(|p| !p.allow_control));
+    }
+
+    #[test]
     fn peer_edits_persist() {
         let dir = tempfile::tempdir().unwrap();
         let d = daemon(dir.path(), vec![peer("linux-box")]);
-        let c = d.peer_update("linux-box", Some(Some("192.0.2.9:7461".parse().unwrap())), None).unwrap();
+        let c = d.peer_update("linux-box", Some(Some("192.0.2.9:7461".parse().unwrap())), None, None).unwrap();
         assert!(!c.restart_required);
-        let c = d.peer_update("linux-box", None, Some(Some(Edge::Left))).unwrap();
+        let c = d.peer_update("linux-box", None, Some(Some(Edge::Left)), None).unwrap();
         assert!(!c.restart_required);
-        let c = d.peer_update("linux-box", Some(None), None).unwrap();
+        let c = d.peer_update("linux-box", Some(None), None, None).unwrap();
         assert!(!c.restart_required);
         let on_disk = Config::load_from(&dir.path().join("config.toml")).unwrap();
         assert_eq!(on_disk.peers[0].edge, Some(Edge::Left));
         assert_eq!(on_disk.peers[0].addr, None);
-        assert!(d.peer_update("nope", None, None).is_err());
+        assert!(d.peer_update("nope", None, None, None).is_err());
         d.peer_remove("linux-box").unwrap();
         assert!(d.peer("linux-box").is_none());
         assert!(Config::load_from(&dir.path().join("config.toml")).unwrap().peers.is_empty());
@@ -790,7 +836,13 @@ mod tests {
     fn pairing_never_overwrites_another_peer_with_the_same_name() {
         let dir = tempfile::tempdir().unwrap();
         let d = daemon(dir.path(), vec![peer("linux-box")]);
-        let other = |fp: &str| Peer { name: "linux-box".into(), fingerprint: fp.repeat(32), addr: None, edge: None };
+        let other = |fp: &str| Peer {
+            allow_control: false,
+            name: "linux-box".into(),
+            fingerprint: fp.repeat(32),
+            addr: None,
+            edge: None,
+        };
         assert_eq!(d.pair_preview("linux-box", &"ee".repeat(32)), ("linux-box-2".into(), false));
         assert_eq!(d.peer_pair(other("ee")).unwrap(), "linux-box-2");
         assert_eq!(d.peer_pair(other("ff")).unwrap(), "linux-box-3");
@@ -822,7 +874,13 @@ mod tests {
         }])
         .unwrap();
         let renamed = d
-            .peer_pair(Peer { name: "workstation".into(), fingerprint: "cd".repeat(32), addr: None, edge: None })
+            .peer_pair(Peer {
+                allow_control: false,
+                name: "workstation".into(),
+                fingerprint: "cd".repeat(32),
+                addr: None,
+                edge: None,
+            })
             .unwrap();
         assert_eq!(renamed, "workstation");
         let on_disk = Config::load_from(&dir.path().join("config.toml")).unwrap();
@@ -838,7 +896,7 @@ mod tests {
         let d = daemon(dir.path(), vec![p.clone()]);
         let mut changes = d.changes();
         changes.mark_unchanged();
-        let guard = d.connected(&p.fingerprint, dial.clone());
+        let guard = d.connected(&p.fingerprint, dial.clone(), true, true);
         assert!(changes.has_changed().unwrap());
         let s = d.status();
         assert_eq!(s["peers"][0]["connected"], true);
@@ -855,7 +913,7 @@ mod tests {
         let mut p = peer("linux-box");
         p.fingerprint = crate::net::peer_fingerprint(&dial).unwrap();
         let d = daemon(dir.path(), vec![p.clone()]);
-        let g = d.connected(&p.fingerprint, dial);
+        let g = d.connected(&p.fingerprint, dial, true, true);
         assert_eq!(d.status()["peers"][0]["connected"], true);
         drop(g);
         assert_eq!(d.status()["peers"][0]["connected"], false);

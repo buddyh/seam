@@ -158,7 +158,7 @@ pub async fn run(cfg: Config, id: Identity, daemon: Arc<Daemon>) -> Result<()> {
             let fp = net::peer_fingerprint(&conn).unwrap_or_default();
             // Register first, then check the peer still exists: a removal
             // either cuts this connection or is seen by the check.
-            let _live = daemon.connected(&fp, conn.clone());
+            let _live = daemon.connected(&fp, conn.clone(), true, true);
             let Some(who) = daemon.peer_name(&fp) else {
                 conn.close(2u32.into(), b"peer removed");
                 return;

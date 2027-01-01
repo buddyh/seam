@@ -49,7 +49,10 @@ pub struct Peer {
     pub name: String,
     /// SHA-256 of the peer's certificate, hex. Only this key is trusted.
     pub fingerprint: String,
-    /// Set on the machine that connects (the source). The receiver listens.
+    /// Explicit local permission for this key to drive this Mac.
+    #[serde(default)]
+    pub allow_control: bool,
+    /// Only one Mac needs to dial. Linux always listens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub addr: Option<SocketAddr>,
     /// Where the peer's screen sits relative to this machine's screens.
@@ -234,8 +237,12 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<()> {
+        let mut permissions = std::collections::HashMap::new();
         for p in &self.peers {
             let fp = p.fingerprint.to_ascii_lowercase();
+            if permissions.insert(fp.clone(), p.allow_control).is_some_and(|old| old != p.allow_control) {
+                bail!("peer {}: aliases for the same key must agree on allow_control", p.name);
+            }
             if fp.len() != 64 || !fp.chars().all(|c| c.is_ascii_hexdigit()) {
                 bail!("peer {}: fingerprint must be 64 hex characters", p.name);
             }

@@ -579,6 +579,7 @@ impl Pairing {
                 Ok((paired, main)) => {
                     let name = req.name.as_deref().map(clean_name).unwrap_or_else(|| paired.name.clone());
                     let peer = Peer {
+                        allow_control: false,
                         name,
                         fingerprint: paired.fingerprint.clone(),
                         addr: main,
@@ -1073,7 +1074,7 @@ pub(crate) mod tests {
         linux.daemon.pair.confirm(true).unwrap();
         // Confirming twice is an error, and nothing is pinned until both agree.
         assert!(linux.daemon.pair.confirm(true).is_err());
-        assert!(linux.daemon.dial_peer().is_none() && mac.daemon.dial_peer().is_none());
+        assert!(linux.daemon.routing_snapshot().0.is_empty() && mac.daemon.routing_snapshot().0.is_empty());
         mac.daemon.pair.confirm(true).unwrap();
         let (dn, dm) = (reach(&mut rn, "done").await, reach(&mut rm, "done").await);
         assert_eq!(dm["peer_name"], "linux-box");
@@ -1086,7 +1087,7 @@ pub(crate) mod tests {
         assert_eq!(p.fingerprint, linux.id.fingerprint());
         let q = linux.daemon.peer("mac").unwrap();
         assert_eq!((q.addr, q.edge, q.fingerprint.as_str()), (None, None, mac.id.fingerprint().as_str()));
-        assert_eq!(mac.daemon.dial_peer().unwrap().name, "linux-box");
+        assert_eq!(mac.daemon.routing_snapshot().0[0].name, "linux-box");
         // Persisted.
         let disk = Config::load_from(&mac.daemon_config_path()).unwrap();
         assert_eq!(disk.peers.len(), 1);

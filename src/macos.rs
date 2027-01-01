@@ -3,7 +3,8 @@
 //! While focus is local, the tap passes every event through and only watches
 //! for the pointer pushing against the configured screen edge. While focus is
 //! remote, it swallows keyboard and mouse events and forwards them. The tap
-//! callback never blocks: it only flips atomics and sends on a channel.
+//! callback never waits for the network. Local takeover releases replayed
+//! keys and buttons under the same lock that serializes their injection.
 
 use anyhow::{Result, anyhow};
 use core_foundation::base::TCFType;
@@ -24,6 +25,8 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 use crate::config::Peer;
+use crate::inject::Replay;
+pub const INJECTED: i64 = 0x0053_4541_4d4d_4143;
 use crate::keymap::{mac_button_to_evdev, mac_to_evdev};
 use crate::layout::{Crossing, Monitor, MonitorLayout, SeamRule, clean_label, detect_crossing, resolve_remote_monitor};
 
@@ -53,6 +56,8 @@ pub enum CapEvent {
     ScrollStop,
     /// The emergency hotkey (Control+Option+Escape) was pressed.
     ForceLocal,
+    TookOver,
+    Repeat(u16),
 }
 
 /// Live geometry and routing table read by the event tap without blocking.
@@ -60,7 +65,8 @@ struct Routing {
     displays: Vec<Monitor>,
     peers: Vec<Peer>,
     seams: Vec<SeamRule>,
-    ready_peer: Option<(String, MonitorLayout)>,
+    ready: HashMap<String, MonitorLayout>,
+    visitor: Option<Replay>,
 }
 
 struct TapState {
@@ -73,6 +79,7 @@ struct TapState {
     caps: Option<bool>,
     /// evdev codes of media keys forwarded down while remote.
     media_forwarded: HashSet<u16>,
+    mac_target: bool,
     park: CGPoint,
 }
 
@@ -441,7 +448,13 @@ impl Capture {
         allow_background_cursor_hiding();
         let initial_displays = monitors();
         on_displays(initial_displays.clone());
-        let routing = Arc::new(RwLock::new(Routing { displays: initial_displays, peers, seams, ready_peer: None }));
+        let routing = Arc::new(RwLock::new(Routing {
+            displays: initial_displays,
+            peers,
+            seams,
+            ready: HashMap::new(),
+            visitor: None,
+        }));
         let (tx, rx) = mpsc::unbounded_channel();
         let cap = Arc::new(Capture {
             remote: Arc::new(AtomicBool::new(false)),
@@ -453,6 +466,7 @@ impl Capture {
                 held_at_enter: HashSet::new(),
                 caps: None,
                 media_forwarded: HashSet::new(),
+                mac_target: false,
                 park: CGPoint::new(0.0, 0.0),
             })),
             cursor_hidden: Mutex::new(false),
@@ -537,8 +551,31 @@ impl Capture {
     }
 
     /// Sets which peer currently has an active, ready session and its monitor layout.
-    pub fn set_ready_peer(&self, peer: Option<(String, MonitorLayout)>) {
-        self.routing.write().unwrap_or_else(std::sync::PoisonError::into_inner).ready_peer = peer;
+    pub fn set_ready(&self, ready: HashMap<String, MonitorLayout>) {
+        self.routing.write().unwrap_or_else(std::sync::PoisonError::into_inner).ready = ready;
+    }
+
+    /// Starting a visit and crossing a local edge are mutually exclusive.
+    pub fn accept(&self, mut visitor: Replay, x: f64, y: f64) -> bool {
+        let mut r = self.routing.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.is_remote() || r.visitor.is_some() || visitor.motion(x, y).is_err() {
+            return false;
+        }
+        r.visitor = Some(visitor);
+        true
+    }
+
+    pub fn replay(&self, apply: impl FnOnce(&mut Replay) -> Result<(), ()>) -> Result<(), ()> {
+        let mut r = self.routing.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        apply(r.visitor.as_mut().ok_or(())?)
+    }
+
+    pub fn visiting(&self) -> bool {
+        self.routing.read().unwrap_or_else(std::sync::PoisonError::into_inner).visitor.is_some()
+    }
+
+    pub fn end_visit(&self) {
+        self.routing.write().unwrap_or_else(std::sync::PoisonError::into_inner).visitor = None;
     }
 
     /// Read the online Mac displays without copying every display name on each motion.
@@ -562,7 +599,8 @@ impl Capture {
     }
 
     /// Called right after the tap reports `Enter`: hide and park the cursor.
-    pub fn park(&self) {
+    pub fn park(&self, mac_target: bool) {
+        lock(&self.state).mac_target = mac_target;
         unsafe { CGAssociateMouseAndMouseCursorPosition(0) };
         let mut hidden = lock(&self.cursor_hidden);
         if !*hidden {
@@ -618,7 +656,19 @@ fn handle(
         return Keep;
     }
 
+    // Posted events may still be in the WindowServer queue after Leave.
+    if i(EventField::EVENT_SOURCE_USER_DATA) == INJECTED {
+        return Keep;
+    }
     if !remote.load(Ordering::SeqCst) {
+        let mut r = routing.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(visitor) = r.visitor.take() {
+            // Release before passing physical input on. Queued network events
+            // cannot recreate the visit, even if they beat TookOver to the loop.
+            drop(visitor);
+            let _ = tx.send(CapEvent::TookOver);
+            return Keep;
+        }
         // Only a plain move can cross, so a drag never splits across machines.
         // While away only secure input needs a look: a hit then is counted as refused.
         let blocked = away.is_away();
@@ -630,15 +680,12 @@ fn handle(
             let dy = f(EventField::MOUSE_EVENT_DELTA_Y);
             let p = ev.location();
             let hit = {
-                let r = routing.read().unwrap_or_else(std::sync::PoisonError::into_inner);
                 detect_crossing(
                     &r.displays,
                     &r.peers,
                     &r.seams,
                     |name, target_mon| {
-                        r.ready_peer.as_ref().is_some_and(|(ready_name, layout)| {
-                            ready_name == name && resolve_remote_monitor(layout, target_mon).is_some()
-                        })
+                        r.ready.get(name).is_some_and(|layout| resolve_remote_monitor(layout, target_mon).is_some())
                     },
                     (p.x, p.y),
                     (dx, dy),
@@ -741,7 +788,12 @@ fn handle(
                 return Keep;
             }
             if down && i(EventField::KEYBOARD_EVENT_AUTOREPEAT) != 0 {
-                return Drop; // the receiving side repeats on its own
+                if st.forwarded.contains(&kvk)
+                    && let Some(code) = mac_to_evdev(kvk)
+                {
+                    send(CapEvent::Repeat(code));
+                }
+                return Drop; // Linux repeats on its own
             }
             if down {
                 st.forwarded.insert(kvk);
@@ -1342,6 +1394,9 @@ pub mod media {
         let Some(key) = decode_cg_event(ev) else { return false };
         let Some(code) = nx_to_evdev(key.nx) else { return false };
         let mut st = lock(&ctx.state);
+        if st.mac_target {
+            return false;
+        }
         if key.down {
             if key.repeat {
                 return true; // the receiving side repeats on its own
@@ -1454,6 +1509,7 @@ mod tests {
 
     fn peer(edge: Edge) -> Peer {
         Peer {
+            allow_control: false,
             name: "linux-box".into(),
             fingerprint: "aa".repeat(32),
             addr: Some("192.0.2.5:7461".parse().unwrap()),
@@ -1503,19 +1559,60 @@ mod tests {
                 displays: Vec::new(),
                 peers: Vec::new(),
                 seams: Vec::new(),
-                ready_peer: None,
+                ready: HashMap::new(),
+                visitor: None,
             })),
             state: Arc::new(Mutex::new(TapState {
                 forwarded: HashSet::new(),
                 held_at_enter: HashSet::new(),
                 caps: None,
                 media_forwarded: HashSet::new(),
+                mac_target: false,
                 park: CGPoint::new(0.0, 0.0),
             })),
             cursor_hidden: Mutex::new(false),
             born: Instant::now(),
             checkin_ms: AtomicU64::new(0),
         })
+    }
+
+    #[test]
+    fn physical_input_cancels_the_only_visit_before_queued_replay() {
+        use crate::proto::Msg;
+        use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+        let cap = idle_capture();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let event = || {
+            CGEvent::new_keyboard_event(CGEventSource::new(CGEventSourceStateID::Private).unwrap(), 0, true).unwrap()
+        };
+        let tap = |event: &CGEvent| {
+            handle(
+                CGEventType::KeyDown,
+                event,
+                &cap.remote,
+                (&cap.peer_ready, &cap.away),
+                &cap.state,
+                &cap.routing,
+                &tx,
+            )
+        };
+        let visitor = || Replay::simulated(|_| {});
+        cap.remote.store(true, Ordering::SeqCst);
+        assert!(!cap.accept(visitor(), 4., 5.));
+        cap.remote.store(false, Ordering::SeqCst);
+        assert!(cap.accept(visitor(), 4., 5.));
+        assert!(!cap.accept(visitor(), 4., 5.));
+        cap.replay(|v| v.apply(Msg::Key { code: 125, down: true })).unwrap();
+        let injected = event();
+        injected.set_integer_value_field(EventField::EVENT_SOURCE_USER_DATA, INJECTED);
+        assert!(matches!(tap(&injected), CallbackResult::Keep));
+        assert!(cap.visiting());
+        let physical = event();
+        assert_ne!(physical.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA), INJECTED);
+        assert!(matches!(tap(&physical), CallbackResult::Keep));
+        assert!(!cap.visiting());
+        assert!(cap.replay(|_| panic!("late event")).is_err());
+        assert!(matches!(rx.try_recv(), Ok(CapEvent::TookOver)));
     }
 
     #[test]
