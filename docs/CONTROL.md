@@ -59,7 +59,7 @@ Compatibility rules for clients:
 ### hello
 
 Returns `{"api": 1, "app": "seam", "version": "0.1.0", "proto": 3, "role": "source"}`.
-`role` is `source` (the Mac, whose keyboard is shared) or `sink` (Linux).
+`role` is `source` (a Mac, which can also receive) or `sink` (Linux).
 
 ### status
 
@@ -136,8 +136,12 @@ Returns the full state:
   while not connected. `latency_ms` is the QUIC round-trip time in whole ms.
   `monitors` lists the connected peer's online displays (or a single synthesized
   entry from `Msg::Screen` when connected to an older sink).
+  `allow_control` is this Mac's permission for the paired key. `accepts_input`
+  is the remote input capability (null offline, assumed true for legacy Linux).
+  `audio_peer` identifies the connection with audio and call detection.
+- `receiving_from` names the peer currently driving this Mac or is null.
 - `seams` lists the configured `[[seams]]` rules, each enriched with `active`
-  (bool) and `status` (`active`, `source_disconnected`, `peer_offline`, or
+  (bool) and `status` (`active`, `source_disconnected`, `input_off`, `peer_offline`, or
   `target_disconnected`). When a peer has one or more `[[seams]]` entries,
   they replace that peer's legacy `edge`.
 - `focus.where` is `local` or `remote`. When `remote`, `focus.peer` names the
@@ -244,6 +248,10 @@ Changes a peer in config.toml. Each field is optional: absent leaves it alone,
 `null` clears it, a value sets it. `addr` is `host:port` as an IP address;
 `edge` is `left`, `right`, `top`, or `bottom`. Returns `{"restart_required": false}`.
 Both `addr` (at next connect) and `edge` apply live without restarting.
+
+To change incoming Mac control, send a boolean `allow_control` and the
+peer's current `fingerprint` with its name. The daemon checks the key and
+renegotiates the affected link. This permission defaults to false.
 
 ### set_seams
 
@@ -358,8 +366,7 @@ until a code matched. A person starts a new window if that happens.
 
 The dialer is normally the Mac (the source): it stores the other machine's
 address and screen edge, which it needs to connect. The accepting machine
-stores neither. A running source with input waits for its first dialable peer
-and starts once pairing adds one; updating a peer's `edge` (`peer_update`) or
+stores neither. Macs listen and dial concurrently. Updating a peer's `edge` (`peer_update`) or
 `[[seams]]` (`set_seams`) applies live without restarting the daemon.
 
 ### pair_start

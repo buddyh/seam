@@ -134,14 +134,28 @@ daemon); `SetupView` draws them.
   button, the only thing that can raise the macOS prompt; Continue then needs
   the grant and turns the `mic` feature on. Leaving it off never prompts and
   leaves the feature alone.
-- Pair: the Pair a Machine content (same `PairController`): dial the Linux
-  machine's address or wait for it, compare the code, confirm. A pairing in
+- Pair: the Pair a Machine content (same `PairController`): dial another Mac or Linux
+  machine or listen for the other Mac, compare the code, confirm. A pairing in
   this window is not also shown as a Peers tab sheet. A machine paired
   earlier counts too, so a re-run can go straight on to the edge.
 - Edge: left, right, top, or bottom of the Mac, saved with `peer_update` and
   applied live without restarting the daemon. A note points to **Settings >
   Displays** for per-monitor edges and crossing segments.
 - Done: what was granted, paired and set, and how to get back here.
+
+## Concurrent peers
+
+Mac peers reply to the version 3 greeting with `MacScreen` instead of
+`Screen`. The dialer then sends its own layout and input availability.
+Both directions use the same connection. The lower fingerprint's dial wins
+if both connect. Input ownership is exclusive, including while awaiting an
+acknowledgement. Simultaneous crossings are refused until both return local.
+
+The first dialable peer without incoming control permission in seam order
+(then peer order) is reserved for Linux audio. Keep that Linux seam first
+in a mixed setup. Losing that connection stops routing until it reconnects.
+A Mac link never starts audio. Only the audio link's own focus activates
+automatic routing.
 
 ## Test environment
 
@@ -164,7 +178,7 @@ daemon); `SetupView` draws them.
 - `SEAM_APP_DENY_ACCESSIBILITY=1` makes Set Up Seam report Accessibility as
   not granted, to see that state on a Mac where Seam already has it.
 
-A source daemon with no dialable peer waits for one (pairing adds it), so a
+The Mac daemon listens even without a dial address, so a
 fresh test config dir works. Write its `config.toml` before the first launch
 to keep the clipboard and speakers off; the app then skips `seam init` and
 the daemon creates the identity:

@@ -78,6 +78,14 @@ connect to a sink and act as a source.
 | Make "Seam mic" the default input and move recording streams | Local `features.mic` (off by default) and incoming mic PCM, which the Mac alone decides whether to send (`mic_mode = "auto"` follows focus/call guard; `mic_mode = "manual"` sends whenever the Mac's `features.mic` switch is on) | |
 | Flip features, change peers, start pairing | Not possible | Features and peers change only through the local config or control socket (verified: no wire message touches them). |
 
+### A paired Mac
+
+A paired key may drive this Mac only after you enable **Allow control of
+this Mac** for it. Existing pairings default to off. This grant lets the
+peer type and click as you, including using shortcuts. Remove the grant or
+unpair the device if it is lost. A peer claiming Mac capabilities cannot
+grant itself control. Both sides retain their own clipboard switch.
+
 ### A paired sink (Linux) can make the source (Mac)
 
 | Action | Gate | Notes |
