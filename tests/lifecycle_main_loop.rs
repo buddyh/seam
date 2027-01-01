@@ -9,6 +9,12 @@
 #[cfg(target_os = "macos")]
 #[path = "../src/config.rs"]
 mod config;
+#[cfg(all(target_os = "macos", test))]
+#[path = "../src/fuzz.rs"]
+mod fuzz;
+#[cfg(target_os = "macos")]
+#[path = "../src/inject.rs"]
+mod inject;
 #[cfg(target_os = "macos")]
 #[path = "../src/keymap.rs"]
 mod keymap;
@@ -18,6 +24,9 @@ mod layout;
 #[cfg(target_os = "macos")]
 #[path = "../src/macos.rs"]
 mod macos;
+#[cfg(target_os = "macos")]
+#[path = "../src/proto.rs"]
+mod proto;
 
 #[cfg(target_os = "macos")]
 use macos::lifecycle::{Away, Center, Entry, Reason, watch};

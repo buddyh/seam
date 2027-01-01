@@ -6,6 +6,8 @@ mod control;
 mod features;
 #[cfg(test)]
 mod fuzz;
+#[cfg(target_os = "macos")]
+mod inject;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod keymap;
 mod layout;
@@ -200,7 +202,13 @@ fn main() -> Result<()> {
         Command::PeerAdd { name, fingerprint, addr, edge } => {
             let mut cfg = Config::load()?;
             cfg.peers.retain(|p| p.name != name);
-            cfg.peers.push(Peer { name, fingerprint: fingerprint.to_ascii_lowercase(), addr, edge });
+            cfg.peers.push(Peer {
+                allow_control: false,
+                name,
+                fingerprint: fingerprint.to_ascii_lowercase(),
+                addr,
+                edge,
+            });
             cfg.validate()?;
             cfg.save()
         }
@@ -297,26 +305,29 @@ fn watch_parent(parent: libc::pid_t) {
 /// the pointer back and exits. macOS shows a hidden cursor again by itself
 /// when the process ends, but a detached mouse stays detached.
 #[cfg(target_os = "macos")]
-fn restore_on_exit() -> Result<()> {
+async fn shutdown_signal() -> Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
     let mut term = signal(SignalKind::terminate())?;
     let mut int = signal(SignalKind::interrupt())?;
     let mut hup = signal(SignalKind::hangup())?;
-    tokio::spawn(async move {
-        tokio::select! { _ = term.recv() => {}, _ = int.recv() => {}, _ = hup.recv() => {} }
-        tracing::info!("shutting down; re-attaching the mouse");
-        macos::restore_local_input();
-        std::process::exit(0);
-    });
+    tokio::select! { _ = term.recv() => {}, _ = int.recv() => {}, _ = hup.recv() => {} }
     Ok(())
 }
 
 #[cfg(target_os = "macos")]
 async fn run(cfg: Config, id: Identity, daemon: std::sync::Arc<state::Daemon>) -> Result<()> {
-    restore_on_exit()?;
     control::spawn(daemon.clone());
     daemon.start_calls();
-    if daemon.input { source::run(cfg, id, daemon).await } else { source::run_headless(cfg, id, daemon).await }
+    // Dropping the session releases injected keys before the runtime exits.
+    let input = daemon.input;
+    let result = tokio::select! {
+        r = shutdown_signal() => r,
+        r = source::run(cfg, id, daemon) => r,
+    };
+    if input {
+        macos::restore_local_input();
+    }
+    result
 }
 
 #[cfg(target_os = "linux")]

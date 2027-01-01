@@ -330,7 +330,13 @@ async fn run(daemon: &Arc<Daemon>, cmd: &str, req: &Value, sub: &mut Sub) -> Res
                     .map_err(Into::into)
             })?;
             let edge = opt_field(req, "edge", parse_edge_val)?;
-            let change = daemon.peer_update(str_arg(req, "name")?, addr, edge)?;
+            let control = match req.get("allow_control") {
+                Some(value) => {
+                    Some((str_arg(req, "fingerprint")?, value.as_bool().context("allow_control must be boolean")?))
+                }
+                None => None,
+            };
+            let change = daemon.peer_update(str_arg(req, "name")?, addr, edge, control)?;
             Ok(json!({ "restart_required": change.restart_required }))
         }
         "set_seams" => {

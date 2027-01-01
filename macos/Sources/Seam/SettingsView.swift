@@ -147,7 +147,7 @@ private struct GeneralTab: View {
                 } header: {
                     Text("Connect your first machine")
                 } footer: {
-                    formFooter("Run seam pair --accept on Linux, then compare the codes on both screens.")
+                    formFooter("Choose Listen on the other Mac or run seam pair --accept on Linux. Compare the codes on both screens.")
                 }
             }
             Section {
@@ -346,6 +346,7 @@ private struct PeerRow: View {
 
     private var connectionLabel: String {
         guard peer.connected else { return "Offline" }
+        if peer.acceptsInput == false { return "Connected · Input off" }
         return peer.latencyMs.map { "Connected · \($0) ms" } ?? "Connected"
     }
 }
@@ -392,6 +393,7 @@ private struct EditPeerSheet: View {
     let model: AppModel
     let peer: PeerInfo
     @Environment(\.dismiss) private var dismiss
+    @State private var allowControl: Bool
     @State private var addr: String
     @State private var edge: String
     @State private var saving = false
@@ -400,6 +402,7 @@ private struct EditPeerSheet: View {
     init(model: AppModel, peer: PeerInfo) {
         self.model = model
         self.peer = peer
+        _allowControl = State(initialValue: peer.allowControl)
         _addr = State(initialValue: peer.addr ?? "")
         _edge = State(initialValue: peer.edge ?? "none")
     }
@@ -409,7 +412,7 @@ private struct EditPeerSheet: View {
     private var samePeer: Bool {
         model.status?.peers.contains { $0.name == peer.name && $0.fingerprint == peer.fingerprint } == true
     }
-    private var changed: Bool { address != (peer.addr ?? "") || edge != (peer.edge ?? "none") }
+    private var changed: Bool { allowControl != peer.allowControl || address != (peer.addr ?? "") || edge != (peer.edge ?? "none") }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -426,15 +429,16 @@ private struct EditPeerSheet: View {
                         Text("Top").tag("top")
                         Text("Bottom").tag("bottom")
                     }
+                    Toggle("Allow control of this Mac", isOn: $allowControl)
                 } footer: {
-                    formFooter(valid ? "Leave the address blank to accept incoming connections. Use Displays to arrange individual monitors."
+                    formFooter(valid ? "Enable only for a trusted Mac. It can use its keyboard and pointer here. One Mac needs a dial address."
                                      : PeerAddress.hint, color: valid ? .secondary : .orange)
                 }
             }
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
             .disabled(saving)
-            .frame(height: 166)
+            .frame(height: 228)
 
             Divider()
             VStack(alignment: .leading, spacing: 10) {
@@ -469,7 +473,7 @@ private struct EditPeerSheet: View {
             defer { saving = false }
             do {
                 try await model.updatePeer(peer, addr: address.isEmpty ? nil : address,
-                                           edge: edge == "none" ? nil : edge)
+                                           edge: edge == "none" ? nil : edge, allowControl: allowControl)
                 dismiss()
             } catch {
                 self.error = error.localizedDescription

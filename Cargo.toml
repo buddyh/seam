@@ -34,7 +34,7 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10.1"
-core-graphics = "0.25.0"
+core-graphics = { version = "0.25.0", features = ["highsierra"] }
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSPasteboard", "NSWorkspace", "NSRunningApplication", "libc", "NSBitmapImageRep", "NSImageRep"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSArray", "NSNotification", "NSDistributedNotificationCenter", "NSData", "NSDictionary"] }

@@ -4,8 +4,6 @@
 //! hotkey, timeout, peer loss) -> Local.
 
 use anyhow::{Context, Result, bail};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
@@ -16,6 +14,7 @@ use crate::layout::{MonitorLayout, read_layout};
 use crate::link::{self, Router, Tasks};
 use crate::net::{self, Identity};
 use crate::proto::{Motion, Msg, PROTO_VERSION, dgram, read_msg, stream, write_msg};
+#[cfg(target_os = "macos")]
 use crate::state::Daemon;
 
 const ACK_TIMEOUT: Duration = Duration::from_millis(500);
@@ -27,18 +26,8 @@ pub struct Session {
     pub incoming: mpsc::Receiver<Result<Msg>>,
     pub width: f64,
     pub height: f64,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub layout: watch::Receiver<MonitorLayout>,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    layout_tx: watch::Sender<MonitorLayout>,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    detailed_monitors: Arc<AtomicBool>,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub name: String,
-    /// The peer's name in this machine's config. Focus state is keyed by
-    /// this, never by the name the peer announces.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub peer_name: String,
     /// Channel readers and channel tasks for this connection.
     _tasks: Tasks,
 }
@@ -58,31 +47,6 @@ pub fn the_peer(cfg: &Config) -> Result<Peer> {
         .context("no peer with an `addr` in the config; the source needs one to dial")
 }
 
-/// Waits until the config has a peer to dial. A pairing done while the
-/// daemon runs adds one, so the source needs no restart for it.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub async fn wait_for_peer(daemon: &Daemon) -> Peer {
-    let mut told = false;
-    loop {
-        if let Some(p) = daemon.dial_peer() {
-            return p;
-        }
-        if !told {
-            info!("no peer with an `addr` yet; run `seam pair <addr>` to add one");
-            told = true;
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-}
-
-/// Whether the key that was dialled is still a paired peer. Checked after
-/// `Daemon::connected`, so a `peer_remove` during a slow connect either cuts
-/// the registered connection or is caught here. Compared by key, not name:
-/// a rename is harmless, a different key is not.
-fn still_paired(daemon: &Daemon, peer: &Peer) -> bool {
-    daemon.peer_name(&peer.fingerprint).is_some()
-}
-
 /// Connects and starts the channels. `env` is None for tools that only move
 /// the pointer, such as `send-test`.
 pub async fn connect(ep: &quinn::Endpoint, cfg: &Config, peer: &Peer, env: Option<&Env>) -> Result<Session> {
@@ -91,7 +55,11 @@ pub async fn connect(ep: &quinn::Endpoint, cfg: &Config, peer: &Peer, env: Optio
         .with_context(|| format!("timed out connecting to {}", peer.name))?
 }
 
-async fn connect_inner(ep: &quinn::Endpoint, cfg: &Config, peer: &Peer, env: Option<&Env>) -> Result<Session> {
+async fn dial(
+    ep: &quinn::Endpoint,
+    cfg: &Config,
+    peer: &Peer,
+) -> Result<(quinn::Connection, quinn::SendStream, quinn::RecvStream, String)> {
     let addr = peer.addr.context("no dial address for the selected peer")?;
     let conn = ep.connect(addr, "seam")?.await.with_context(|| format!("connecting to {} at {addr}", peer.name))?;
     // The pin lets any paired key in; make sure it is the peer we dialled.
@@ -109,13 +77,17 @@ async fn connect_inner(ep: &quinn::Endpoint, cfg: &Config, peer: &Peer, env: Opt
         }
         other => bail!("expected Hello, got {other:?}"),
     };
+    Ok((conn, tx, rx, name))
+}
+
+async fn connect_inner(ep: &quinn::Endpoint, cfg: &Config, peer: &Peer, env: Option<&Env>) -> Result<Session> {
+    let (conn, tx, mut rx, name) = dial(ep, cfg, peer).await?;
     let (width_u32, height_u32) = match read_msg(&mut rx).await? {
         Some(Msg::Screen { width, height }) => (width.max(1), height.max(1)),
         other => bail!("expected Screen, got {other:?}"),
     };
     let (width, height) = screen_dims(width_u32, height_u32);
     let (layout_tx, layout) = watch::channel(MonitorLayout::single(&name, width_u32, height_u32));
-    let detailed_monitors = Arc::new(AtomicBool::new(false));
     let mut router = Router::new();
     let mut monitor_streams = router.streams(stream::MONITORS);
     let mut tasks = match env {
@@ -124,12 +96,10 @@ async fn connect_inner(ep: &quinn::Endpoint, cfg: &Config, peer: &Peer, env: Opt
     };
     {
         let layout_tx = layout_tx.clone();
-        let detailed = detailed_monitors.clone();
         tasks.0.push(tokio::spawn(async move {
             while let Some(mut s) = monitor_streams.recv().await {
                 match tokio::time::timeout(Duration::from_secs(3), read_layout(&mut s)).await {
                     Ok(Ok(l)) => {
-                        detailed.store(true, AtomicOrdering::SeqCst);
                         layout_tx.send_replace(l);
                     }
                     Ok(Err(e)) => warn!("ignored bad monitor layout from peer: {e:#}"),
@@ -141,19 +111,7 @@ async fn connect_inner(ep: &quinn::Endpoint, cfg: &Config, peer: &Peer, env: Opt
     let incoming = tasks.control(rx);
     tasks.0.append(&mut router.start(&conn).0);
     info!(peer = %name, width, height, "connected");
-    Ok(Session {
-        conn,
-        tx,
-        incoming,
-        width,
-        height,
-        layout,
-        layout_tx,
-        detailed_monitors,
-        name,
-        peer_name: peer.name.clone(),
-        _tasks: tasks,
-    })
+    Ok(Session { conn, tx, incoming, width, height, layout, _tasks: tasks })
 }
 
 pub(crate) fn send_motion(conn: &quinn::Connection, m: &Motion) -> Result<()> {
@@ -166,107 +124,6 @@ pub(crate) fn send_motion(conn: &quinn::Connection, m: &Motion) -> Result<()> {
 impl Session {
     pub fn motion(&self, m: &Motion) {
         let _ = send_motion(&self.conn, m);
-    }
-
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    fn apply_legacy_screen(&mut self, width: u32, height: u32) {
-        (self.width, self.height) = screen_dims(width, height);
-        if !self.detailed_monitors.load(AtomicOrdering::SeqCst) {
-            self.layout_tx.send_replace(MonitorLayout::single(&self.name, width, height));
-        }
-    }
-}
-
-/// Runs the channels with no keyboard or mouse capture: `seam run --no-input`.
-/// Focus never moves, so `remote_active` stays false.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub async fn run_headless(cfg: Config, id: Identity, daemon: std::sync::Arc<Daemon>) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        let d = daemon.clone();
-        d.set_local_displays(crate::macos::monitors());
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(2));
-            loop {
-                tick.tick().await;
-                if let Ok(mons) = tokio::task::spawn_blocking(crate::macos::monitors).await {
-                    d.set_local_displays(mons);
-                }
-            }
-        });
-    }
-    wait_for_peer(&daemon).await;
-    let ep = net::endpoint_live(&id, &cfg, false, daemon.allowed())?;
-    let env = daemon.env();
-    let mut routing_rx = daemon.routing_changes();
-    let mut backoff = Duration::from_millis(500);
-    loop {
-        // A control client or a pairing may have added, removed or moved the peer.
-        let Some(peer) = daemon.dial_peer() else {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            continue;
-        };
-        let _ = routing_rx.borrow_and_update();
-        match connect(&ep, &cfg, &peer, Some(&env)).await {
-            Ok(mut s) => {
-                let _live = daemon.connected(&peer.fingerprint, s.conn.clone());
-                if !still_paired(&daemon, &peer) {
-                    s.conn.close(2u32.into(), b"peer removed");
-                    tokio::time::sleep(backoff).await;
-                    backoff = (backoff * 2).min(Duration::from_secs(5));
-                    continue;
-                }
-                daemon.set_peer_monitors(&peer.fingerprint, s.layout.borrow_and_update().clone());
-                backoff = Duration::from_millis(500);
-                info!("running without input");
-                let mut beat = tokio::time::interval(Duration::from_millis(250));
-                let why = loop {
-                    tokio::select! {
-                        m = s.incoming.recv() => match m {
-                            Some(Err(e)) => break format!("control stream error: {e:#}"),
-                            Some(Ok(Msg::Screen { width, height })) => {
-                                s.apply_legacy_screen(width, height);
-                                daemon.set_peer_monitors(&peer.fingerprint, s.layout.borrow().clone());
-                            }
-                            Some(_) => {}
-                            None => break "control stream closed".to_string(),
-                        },
-                        r = s.layout.changed() => {
-                            if r.is_ok() {
-                                let l = s.layout.borrow_and_update().clone();
-                                (s.width, s.height) = screen_dims(l.width, l.height);
-                                daemon.set_peer_monitors(&peer.fingerprint, l);
-                            }
-                        }
-                        r = routing_rx.changed() => {
-                            if r.is_ok() {
-                                let _ = routing_rx.borrow_and_update();
-                                if dial_target_changed(&daemon, &peer) {
-                                    s.conn.close(0u32.into(), b"dial target changed");
-                                    break "dial target changed".to_string();
-                                }
-                            }
-                        }
-                        _ = beat.tick() => if let Err(e) = write_msg(&mut s.tx, &Msg::Heartbeat).await { break format!("{e:#}") },
-                        e = s.conn.closed() => break format!("connection closed: {e}"),
-                    }
-                };
-                warn!(why, "session ended");
-            }
-            Err(e) => warn!("{e:#}"),
-        }
-        tokio::time::sleep(backoff).await;
-        backoff = (backoff * 2).min(Duration::from_secs(5));
-    }
-}
-
-/// True when the active dial target changed (different peer, different addr,
-/// or cleared), so the current session should reconnect immediately.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn dial_target_changed(daemon: &Daemon, current: &Peer) -> bool {
-    match daemon.dial_peer() {
-        Some(next) => !next.fingerprint.eq_ignore_ascii_case(&current.fingerprint) || next.addr != current.addr,
-        None => true,
     }
 }
 
@@ -351,374 +208,9 @@ async fn hold_keys(mut s: Session, keys: &[u16], secs: u64) -> Result<()> {
 pub use mac::run;
 
 #[cfg(target_os = "macos")]
-mod mac {
-    use super::*;
-    use crate::layout::{Crossing, detect_return, entry_point, fallback_return_point};
-    use crate::macos::lifecycle::{Away, Reason};
-    use crate::macos::{CapEvent, Capture};
-    use crate::secure_input::{self, Holder, Monitor, Probe};
-    const HEARTBEAT: Duration = Duration::from_millis(250);
-    /// Focus returns to the Mac if the peer is silent this long.
-    const PEER_SILENT: Duration = Duration::from_secs(2);
-    use core_graphics::display::CGPoint;
-    use std::sync::Arc;
-    use std::sync::atomic::Ordering;
-
-    struct Remote {
-        epoch: u64,
-        x: f64,
-        y: f64,
-        acked: bool,
-        since: Instant,
-        entry: Crossing,
-        seq: u64,
-    }
-
-    pub async fn run(cfg: Config, id: Identity, daemon: Arc<Daemon>) -> Result<()> {
-        daemon.set_local_displays(crate::macos::monitors());
-        // Wait until a peer has a dialable address and either a legacy edge or
-        // an explicit seam rule before installing the event tap.
-        let mut told = false;
-        loop {
-            let peer = wait_for_peer(&daemon).await;
-            let (_, seams) = daemon.routing_snapshot();
-            if peer.edge.is_some() || seams.iter().any(|s| s.peer == peer.name) {
-                break;
-            }
-            if !told {
-                warn!(
-                    "the peer to dial has no `edge` or `[[seams]]`; configure one in Displays, Peers, or `seam peer-add`"
-                );
-                told = true;
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-        let (init_peers, init_seams) = daemon.routing_snapshot();
-        let d_disp = daemon.clone();
-        let (cap, mut events) = Capture::start(init_peers, init_seams, move |mons| d_disp.set_local_displays(mons))?;
-        let mut routing_rx = daemon.routing_changes();
-        let secure = Arc::new(SecureWatch::new(secure_input::SystemProbe));
-        tokio::spawn(watch_secure_input(cap.clone(), daemon.clone(), secure.clone()));
-        let ep = net::endpoint_live(&id, &cfg, false, daemon.allowed())?;
-        let env = daemon.env();
-        let mut epoch = 0u64;
-        let mut backoff = Duration::from_millis(500);
-        loop {
-            if routing_rx.has_changed().unwrap_or(false) {
-                let (peers, seams) = routing_rx.borrow_and_update().clone();
-                cap.set_routing(peers, seams);
-            }
-            // A control client or a pairing may have added, removed or moved the peer.
-            let Some(peer) = daemon.dial_peer() else {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                continue;
-            };
-            match connect(&ep, &cfg, &peer, Some(&env)).await {
-                Ok(mut s) => {
-                    let _live = daemon.connected(&peer.fingerprint, s.conn.clone());
-                    if !still_paired(&daemon, &peer) {
-                        s.conn.close(2u32.into(), b"peer removed");
-                        tokio::time::sleep(backoff).await;
-                        backoff = (backoff * 2).min(Duration::from_secs(5));
-                        continue;
-                    }
-                    let initial_layout = s.layout.borrow_and_update().clone();
-                    daemon.set_peer_monitors(&peer.fingerprint, initial_layout.clone());
-                    // Sync latest routing before arming the edge.
-                    {
-                        let (peers, seams) = routing_rx.borrow_and_update().clone();
-                        cap.set_routing(peers, seams);
-                    }
-                    // Drop anything the tap queued while there was no session.
-                    while events.try_recv().is_ok() {}
-                    if cap.is_remote() {
-                        cap.go_local(None);
-                    }
-                    backoff = Duration::from_millis(500);
-                    // Fresh check-in first, so a stale one cannot make the
-                    // watchdog cancel the first Enter of this session.
-                    cap.checkin();
-                    cap.set_ready_peer(Some((peer.name.clone(), initial_layout)));
-                    cap.peer_ready.store(true, Ordering::SeqCst);
-                    let reason =
-                        session(&cap, &mut events, s, &peer, &mut routing_rx, &mut epoch, (&daemon, &secure)).await;
-                    daemon.set_focus(&peer.name, false);
-                    cap.peer_ready.store(false, Ordering::SeqCst);
-                    cap.set_ready_peer(None);
-                    cap.go_local(None);
-                    warn!(?reason, "session ended");
-                }
-                Err(e) => {
-                    warn!("{e:#}");
-                    // Drain events so an edge hit while offline does not linger.
-                    while events.try_recv().is_ok() {}
-                    if cap.is_remote() {
-                        cap.go_local(None);
-                    }
-                }
-            }
-            tokio::time::sleep(backoff).await;
-            backoff = (backoff * 2).min(Duration::from_secs(5));
-        }
-    }
-
-    /// Maps a Secure Event Input change onto the away state (which gives
-    /// remote focus back and stops the edge) and the status.
-    pub(super) fn apply_secure_input(away: &Away, state: Option<Holder>, publish: impl FnOnce(Option<Holder>)) {
-        match secure_input::notice(state.as_ref()) {
-            Some(text) => warn!("{text}; focus stays on this Mac until it ends"),
-            None => info!("secure input ended"),
-        }
-        away.set(Reason::SecureInput, state.is_some());
-        publish(state);
-    }
-
-    /// The one reader of Secure Event Input. The poll and the crossing-time
-    /// check share it, so both see the same last reading and a change is
-    /// applied (and logged) once.
-    pub(super) struct SecureWatch<P> {
-        mon: std::sync::Mutex<Monitor<P>>,
-    }
-
-    impl<P: Probe> SecureWatch<P> {
-        pub(super) fn new(probe: P) -> Self {
-            Self { mon: std::sync::Mutex::new(Monitor::new(probe)) }
-        }
-
-        /// Reads the probe now, applies a change, and says whether it is on.
-        pub(super) fn check(&self, away: &Away, publish: impl FnOnce(Option<Holder>)) -> bool {
-            let mut m = self.mon.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(state) = m.poll() {
-                apply_secure_input(away, state, publish);
-            }
-            m.current().is_some()
-        }
-    }
-
-    /// Polls Secure Event Input: often while focus is on the peer (keys
-    /// typed into the wrong place are the harm), slowly otherwise. Also
-    /// reports edge hits the tap refused.
-    async fn watch_secure_input(cap: Arc<Capture>, daemon: Arc<Daemon>, watch: Arc<SecureWatch<impl Probe>>) {
-        let mut refused = cap.away.subscribe_refused();
-        loop {
-            watch.check(&cap.away, |h| daemon.set_secure_input(h));
-            let wait = if cap.is_remote() { secure_input::POLL_REMOTE } else { secure_input::POLL_LOCAL };
-            tokio::select! {
-                _ = tokio::time::sleep(wait) => {}
-                _ = refused.changed() => daemon.note_secure_blocked(),
-            }
-        }
-    }
-
-    async fn leave(
-        cap: &Arc<Capture>,
-        s: &mut Session,
-        remote: &mut Option<Remote>,
-        at: Option<CGPoint>,
-        why: &str,
-        daemon: &Daemon,
-    ) -> Result<()> {
-        if let Some(r) = remote.take() {
-            let point = at.unwrap_or_else(|| {
-                let layout = s.layout.borrow().clone();
-                let (rx, ry) =
-                    cap.with_displays(|displays| fallback_return_point(displays, &layout, &r.entry, (r.x, r.y)));
-                CGPoint::new(rx, ry)
-            });
-            daemon.set_focus(&s.peer_name, false);
-            cap.go_local(Some(point));
-            info!(epoch = r.epoch, why, "focus back on this Mac");
-            write_msg(&mut s.tx, &Msg::Leave { epoch: r.epoch }).await?;
-        }
-        Ok(())
-    }
-
-    async fn session(
-        cap: &Arc<Capture>,
-        events: &mut mpsc::UnboundedReceiver<CapEvent>,
-        mut s: Session,
-        peer: &Peer,
-        routing_rx: &mut watch::Receiver<(Vec<Peer>, Vec<crate::layout::SeamRule>)>,
-        epoch: &mut u64,
-        (daemon, secure): (&Daemon, &SecureWatch<secure_input::SystemProbe>),
-    ) -> Result<()> {
-        let mut remote: Option<Remote> = None;
-        let mut force_local = daemon.force_local_requests();
-        let mut away = cap.away.subscribe();
-        let mut beat = tokio::time::interval(HEARTBEAT);
-        let mut last_rx = Instant::now();
-        loop {
-            tokio::select! {
-                ev = events.recv() => {
-                    let Some(ev) = ev else { bail!("capture stopped") };
-                    match ev {
-                        CapEvent::Enter(crossing) => {
-                            if !cap.is_remote() {
-                                continue; // stale: the tap was reset since it queued this
-                            }
-                            if crossing.peer != s.peer_name {
-                                cap.go_local(None);
-                                continue;
-                            }
-                            if cap.away.is_away() {
-                                // The Mac locked or slept just as the edge was hit.
-                                cap.go_local(None);
-                                continue;
-                            }
-                            // Read it now rather than wait for the poll.
-                            if secure.check(&cap.away, |h| daemon.set_secure_input(h)) {
-                                cap.away.note_refused();
-                                cap.go_local(None);
-                                continue;
-                            }
-                            let layout = s.layout.borrow().clone();
-                            let Some((x, y)) = entry_point(&crossing, &layout) else {
-                                warn!(
-                                    peer = %s.name,
-                                    target = ?crossing.target_monitor,
-                                    "seam target monitor is disconnected; keeping focus local"
-                                );
-                                cap.go_local(None);
-                                continue;
-                            };
-                            *epoch += 1;
-                            cap.park();
-                            remote = Some(Remote {
-                                epoch: *epoch,
-                                x,
-                                y,
-                                acked: false,
-                                since: Instant::now(),
-                                entry: crossing,
-                                seq: 0,
-                            });
-                            write_msg(&mut s.tx, &Msg::Enter { epoch: *epoch, x, y }).await?;
-                            info!(epoch = *epoch, peer = %s.name, "focus moving to peer");
-                        }
-                        CapEvent::Motion { dx, dy } => {
-                            let Some(r) = remote.as_mut() else { continue };
-                            // Borrow the current snapshots for this event only. Release
-                            // both watches and the display lock before awaiting a leave.
-                            let back = cap.with_displays(|displays| {
-                                let routing = routing_rx.borrow();
-                                detect_return(
-                                    &s.peer_name,
-                                    &s.layout.borrow(),
-                                    displays,
-                                    &routing.0,
-                                    &routing.1,
-                                    &r.entry,
-                                    (r.x, r.y),
-                                    (dx, dy),
-                                )
-                            });
-                            if let Some((ret_x, ret_y)) = back {
-                                leave(cap, &mut s, &mut remote, Some(CGPoint::new(ret_x, ret_y)), "return edge", daemon).await?;
-                                continue;
-                            }
-                            r.x = (r.x + dx).clamp(0.0, s.width - 1.0);
-                            r.y = (r.y + dy).clamp(0.0, s.height - 1.0);
-                            r.seq += 1;
-                            s.motion(&Motion { epoch: r.epoch, seq: r.seq, x: r.x, y: r.y });
-                        }
-                        CapEvent::Button { code, down } => {
-                            if let Some(r) = &remote {
-                                let (x, y) = (r.x, r.y);
-                                write_msg(&mut s.tx, &Msg::Button { code, down, x, y }).await?;
-                            }
-                        }
-                        CapEvent::Key { code, down } => {
-                            if remote.is_some() { write_msg(&mut s.tx, &Msg::Key { code, down }).await?; }
-                        }
-                        CapEvent::Scroll { dx, dy, discrete_x, discrete_y } => {
-                            if remote.is_some() { write_msg(&mut s.tx, &Msg::Scroll { dx, dy, discrete_x, discrete_y }).await?; }
-                        }
-                        CapEvent::ScrollStop => {
-                            if remote.is_some() { write_msg(&mut s.tx, &Msg::ScrollStop).await?; }
-                        }
-                        CapEvent::ForceLocal => leave(cap, &mut s, &mut remote, None, "hotkey", daemon).await?,
-                    }
-                }
-                r = routing_rx.changed() => {
-                    if r.is_ok() {
-                        let (peers, seams) = routing_rx.borrow_and_update().clone();
-                        cap.set_routing(peers, seams);
-                        if dial_target_changed(daemon, peer) {
-                            leave(cap, &mut s, &mut remote, None, "dial target changed", daemon).await?;
-                            s.conn.close(0u32.into(), b"dial target changed");
-                            return Ok(());
-                        }
-                    }
-                }
-                r = s.layout.changed() => {
-                    if r.is_ok() {
-                        let layout = s.layout.borrow_and_update().clone();
-                        (s.width, s.height) = screen_dims(layout.width, layout.height);
-                        cap.set_ready_peer(Some((s.peer_name.clone(), layout.clone())));
-                        daemon.set_peer_monitors(&peer.fingerprint, layout);
-                    }
-                }
-                _ = force_local.changed() => leave(cap, &mut s, &mut remote, None, "control API", daemon).await?,
-                // Fires when a lock, sleep or similar starts, even if it has
-                // already ended again by the time this loop runs.
-                _ = away.changed() => {
-                    let why = cap.away.last_started().map_or("Mac away", Reason::label);
-                    leave(cap, &mut s, &mut remote, None, why, daemon).await?
-                }
-                m = s.incoming.recv() => { last_rx = Instant::now(); match m.transpose()? {
-                    Some(Msg::Ack { epoch: e }) => {
-                        if let Some(r) = remote.as_mut().filter(|r| r.epoch == e) {
-                            r.acked = true;
-                            // Same meaning as on the receiver: focus is there once it accepted.
-                            daemon.set_focus(&s.peer_name, true);
-                            info!(epoch = e, latency_ms = r.since.elapsed().as_secs_f64() * 1000.0, "peer accepted focus");
-                        }
-                    }
-                    Some(Msg::Screen { width, height }) => {
-                        s.apply_legacy_screen(width, height);
-                        let layout = s.layout.borrow().clone();
-                        cap.set_ready_peer(Some((s.peer_name.clone(), layout.clone())));
-                        daemon.set_peer_monitors(&peer.fingerprint, layout);
-                    }
-                    Some(Msg::Heartbeat) => {}
-                    Some(Msg::TakeBack { epoch: e }) => {
-                        if remote.as_ref().is_some_and(|r| r.epoch == e) {
-                            leave(cap, &mut s, &mut remote, None, "peer asked for focus back", daemon).await?;
-                        }
-                    }
-                    Some(other) => warn!(?other, "unexpected message"),
-                    None => bail!("control stream closed"),
-                }},
-                _ = beat.tick() => {
-                    cap.checkin();
-                    if remote.is_some() && !cap.is_remote() {
-                        // The watchdog gave input back while this loop was stuck.
-                        leave(cap, &mut s, &mut remote, None, "watchdog restored input", daemon).await?;
-                    }
-                    let silent = last_rx.elapsed() > PEER_SILENT;
-                    // A silent peer cannot take focus, so the edge stays usable.
-                    cap.peer_ready.store(!silent, Ordering::SeqCst);
-                    if remote.is_some() && silent {
-                        leave(cap, &mut s, &mut remote, None, "peer went silent", daemon).await?;
-                    }
-                    if let Some(r) = &remote
-                        && !r.acked
-                        && r.since.elapsed() > ACK_TIMEOUT
-                    {
-                        leave(cap, &mut s, &mut remote, None, "peer did not accept", daemon).await?;
-                    }
-                    write_msg(&mut s.tx, &Msg::Heartbeat).await?;
-                }
-                e = s.conn.closed() => {
-                    // Leave without the network: just restore the Mac.
-                    if remote.take().is_some() { cap.go_local(None); }
-                    daemon.set_focus(&s.peer_name, false);
-                    bail!("connection closed: {e}");
-                }
-            }
-        }
-    }
-}
+mod mac;
+#[cfg(target_os = "macos")]
+mod peers;
 
 #[cfg(all(test, target_os = "macos"))]
 mod mac_tests {
@@ -826,7 +318,13 @@ mod tests {
             audio: Default::default(),
             peers: peers
                 .iter()
-                .map(|(n, i)| Peer { name: (*n).into(), fingerprint: i.fingerprint(), addr: None, edge: None })
+                .map(|(n, i)| Peer {
+                    allow_control: false,
+                    name: (*n).into(),
+                    fingerprint: i.fingerprint(),
+                    addr: None,
+                    edge: None,
+                })
                 .collect(),
             seams: vec![],
         };
@@ -845,7 +343,8 @@ mod tests {
         });
         let cfg = mk(&[("b", &b), ("c", &c)]);
         let ep = net::endpoint(&a, &cfg, false).unwrap();
-        let wrong = Peer { name: "c".into(), fingerprint: c.fingerprint(), addr: Some(addr), edge: None };
+        let wrong =
+            Peer { allow_control: false, name: "c".into(), fingerprint: c.fingerprint(), addr: Some(addr), edge: None };
         let err = connect(&ep, &cfg, &wrong, None).await.err().expect("must refuse").to_string();
         assert!(err.contains("does not match"), "{err}");
     }
@@ -862,7 +361,13 @@ mod tests {
             audio: Default::default(),
             peers: peers
                 .iter()
-                .map(|(n, i)| Peer { name: (*n).into(), fingerprint: i.fingerprint(), addr: None, edge: None })
+                .map(|(n, i)| Peer {
+                    allow_control: false,
+                    name: (*n).into(),
+                    fingerprint: i.fingerprint(),
+                    addr: None,
+                    edge: None,
+                })
                 .collect(),
             seams: vec![],
         };
@@ -910,7 +415,13 @@ mod tests {
 
         let cfg = mk(&[("linux-box", &linux)]);
         let ep = net::endpoint(&mac, &cfg, false).unwrap();
-        let peer = Peer { name: "linux-box".into(), fingerprint: linux.fingerprint(), addr: Some(addr), edge: None };
+        let peer = Peer {
+            allow_control: false,
+            name: "linux-box".into(),
+            fingerprint: linux.fingerprint(),
+            addr: Some(addr),
+            edge: None,
+        };
         let mut sess = connect(&ep, &cfg, &peer, None).await.unwrap();
         tokio::time::timeout(Duration::from_secs(3), sess.layout.wait_for(|l| l.monitors.len() == 2))
             .await

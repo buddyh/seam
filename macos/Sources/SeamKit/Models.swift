@@ -47,6 +47,9 @@ public struct PeerInfo: Sendable, Decodable, Equatable, Identifiable {
     public var addr: String?
     public var edge: String?
     public var connected: Bool
+    public var allowControl = false
+    public var acceptsInput: Bool?
+    public var audioPeer: Bool?
     public var remoteAddr: String?
     public var latencyMs: Int?
     public var monitors: [MonitorInfo]
@@ -54,6 +57,9 @@ public struct PeerInfo: Sendable, Decodable, Equatable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case name, fingerprint, addr, edge, connected, monitors
+        case allowControl = "allow_control"
+        case acceptsInput = "accepts_input"
+        case audioPeer = "audio_peer"
         case remoteAddr = "remote_addr"
         case latencyMs = "latency_ms"
     }
@@ -65,6 +71,9 @@ public struct PeerInfo: Sendable, Decodable, Equatable, Identifiable {
         addr = try c.decodeIfPresent(String.self, forKey: .addr)
         edge = try c.decodeIfPresent(String.self, forKey: .edge)
         connected = try c.decodeIfPresent(Bool.self, forKey: .connected) ?? false
+        allowControl = try c.decodeIfPresent(Bool.self, forKey: .allowControl) ?? false
+        acceptsInput = try c.decodeIfPresent(Bool.self, forKey: .acceptsInput)
+        audioPeer = try c.decodeIfPresent(Bool.self, forKey: .audioPeer)
         remoteAddr = try c.decodeIfPresent(String.self, forKey: .remoteAddr)
         latencyMs = try c.decodeIfPresent(Int.self, forKey: .latencyMs)
         monitors = (try? c.decodeIfPresent([MonitorInfo].self, forKey: .monitors)) ?? []
@@ -133,6 +142,7 @@ public struct Status: Sendable, Decodable, Equatable {
     /// Non-nil when the daemon sent a `seams` field that could not be decoded.
     /// Callers should refuse destructive bulk `set_seams` writes while set.
     public var seamsDecodeError: String?
+    public var receivingFrom: String?
     public var focus: Focus
     public var secureInput: SecureInput
     public var features: [String: Bool]
@@ -141,6 +151,7 @@ public struct Status: Sendable, Decodable, Equatable {
     public var audio: AudioState?
 
     enum CodingKeys: String, CodingKey { case name, fingerprint, role, input, displays, peers, seams, focus, features, permissions, audio
+        case receivingFrom = "receiving_from"
         case secureInput = "secure_input"
     }
 
@@ -164,6 +175,7 @@ public struct Status: Sendable, Decodable, Equatable {
             seams = []
             seamsDecodeError = nil
         }
+        receivingFrom = try c.decodeIfPresent(String.self, forKey: .receivingFrom)
         focus = try c.decodeIfPresent(Focus.self, forKey: .focus) ?? Focus(isRemote: false)
         secureInput = try c.decodeIfPresent(SecureInput.self, forKey: .secureInput) ?? SecureInput()
         features = try c.decodeIfPresent([String: Bool].self, forKey: .features) ?? [:]

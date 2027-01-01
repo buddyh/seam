@@ -38,7 +38,7 @@ struct MenuContent: View {
             // Shows the real hotkey, Control+Option+Escape, which the daemon's
             // tap handles everywhere; this shortcut only acts while the menu is open.
             .keyboardShortcut(.escape, modifiers: [.control, .option])
-            .disabled(model.status?.focus.isRemote != true)
+            .disabled(model.status?.focus.isRemote != true && model.status?.receivingFrom == nil)
 
         Divider()
 

@@ -1,10 +1,10 @@
 # seam
 
-Use a Mac's keyboard and mouse on a Hyprland Linux machine, with a shared
-clipboard and audio.
+Share a keyboard, mouse and clipboard across Macs and Hyprland Linux.
+Mac-to-Mac control requires the current source build on both Macs.
 
 Push the pointer past the edge of the Mac's screen and it continues on the
-Linux machine. Copy on one side, paste on the other. The Linux machine's sound
+other machine. Copy on one side, paste on the other. The Linux machine's sound
 plays on the Mac's speakers, and the Mac's microphone can follow you across.
 seam is one Rust daemon per machine, plus a menu bar app for the Mac. It is
 written from scratch and licensed under GPL-3.0-or-later.
@@ -39,13 +39,13 @@ the Mac. The microphone starts off. Clipboard and speaker sharing start on.
 
 ## What it does
 
-- **Keyboard and mouse, Mac to Linux.** The Mac captures input with a
+- **Keyboard and mouse across machines.** The Mac captures input with a
   CGEventTap across any outer edge (`left`, `right`, `top`, or `bottom`). The
-  Linux side replays it through Hyprland's Wayland virtual-pointer and
+  receiving Mac posts tagged Quartz events. Linux replays it through Hyprland's Wayland virtual-pointer and
   virtual-keyboard protocols: no root, no uinput, no portal. Media keys
   (volume, play/pause, next/previous) follow focus.
 - **Per-monitor edge segments (`[[seams]]`).** Route specific segments of any
-  Mac display's edge to a chosen Linux monitor and return edge, or snap a peer
+  Mac display's edge to a chosen remote monitor and return edge, or snap a peer
   to an entire side. Both `edge` and `[[seams]]` apply live without restarting
   the daemon, and monitor hotplug updates the layout automatically.
 - **Clipboard, both ways.** Text and PNG images (macOS TIFF is converted).
@@ -73,14 +73,13 @@ the Mac. The microphone starts off. Clipboard and speaker sharing start on.
 
 [LAN Mouse](https://github.com/feschber/lan-mouse) and the Synergy family
 ([Deskflow](https://github.com/deskflow/deskflow), Barrier, Input Leap) share
-a keyboard and mouse well on many systems. seam is narrower and goes deeper on
-one pair, a Mac driving a Hyprland machine:
+a keyboard and mouse well on many systems. Seam focuses on Macs and Hyprland:
 
 - **Native Hyprland input.** It uses the wlroots virtual-pointer and the
   virtual-keyboard protocols that Hyprland ships, with a keymap built from
   Hyprland's configured keyboard layout. Deskflow's Wayland client needs a desktop portal that Hyprland does
   not provide.
-- **One authenticated connection.** Everything runs over one QUIC connection
+- **One authenticated connection per peer.** Each link uses QUIC
   with mutual TLS 1.3. Each machine has its own certificate, and peers trust
   each other only by pinned SHA-256 fingerprint. Pointer motion goes as
   absolute positions in datagrams, so a lost packet never causes drift; keys
@@ -103,8 +102,9 @@ verified on real machines and what is still pending.
 
 Limitations:
 
-- **Mac to Linux only.** The Mac's keyboard and mouse drive Linux. The other
-  direction needs input capture on Hyprland, which is not written yet.
+- **Linux receives input only.** Either Mac can control the other. Audio
+  sharing is between a Mac and one configured Linux destination. Media keys
+  stay local when controlling a Mac.
 - **Hyprland only** on the Linux side. seam reads the monitor layout with
   `hyprctl`. Other wlroots compositors are untested.
 - **Speakers** send raw PCM, about 1.6 Mbit/s. That is fine on a LAN or a
@@ -225,6 +225,26 @@ To run without the app, build it with `cargo build --release` and run
 `seam run` from a terminal that has the Accessibility permission.
 
 ## Pair
+
+### Two Macs
+
+1. Install the same current build on each Mac and grant Seam Accessibility.
+   In **Pair a Machine**, choose **Listen** on one and **Connect** on the
+   other. Enter the listening Mac's address. Confirm matching six-digit codes.
+   Skip pairing if the Macs are already paired.
+2. On each Mac, open **Settings → Peers → Edit** for the other Mac. Turn on
+   **Allow control of this Mac** only for a machine you trust. A single dial
+   address is enough for both directions. The listening side can leave it blank.
+3. Choose complementary screen edges. For a laptop on the right, select
+   **Right** on the desktop and **Left** on the laptop. Use **Displays**
+   for specific monitors or edge segments. Give each peer a distinct route.
+
+Cross back to return or press **Control + Option + Esc**. Using the receiving
+Mac's own input also ends remote control. Concurrent peers stay connected.
+Local copies go to all connected peers with clipboard sharing enabled.
+A copy received from one peer stays on this Mac and is never relayed.
+
+### Mac and Linux
 
 Both daemons must be running. On Linux, open a pairing window (120 s):
 

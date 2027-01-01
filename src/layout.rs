@@ -308,6 +308,7 @@ pub enum SeamStatus {
     Active,
     SourceDisconnected,
     PeerOffline,
+    InputOff,
     TargetDisconnected,
 }
 
@@ -630,7 +631,7 @@ pub fn detect_crossing(
         // 2. Legacy fallback: peers with `edge = Some(edge)` and NO explicit
         //    seams configured for that peer.
         for peer in peers {
-            if peer.addr.is_none() || peer.edge != Some(edge) || !target_ready(&peer.name, None) {
+            if peer.edge != Some(edge) || !target_ready(&peer.name, None) {
                 continue;
             }
             if seams.iter().any(|r| r.peer == peer.name) {
@@ -892,7 +893,13 @@ mod tests {
     }
 
     fn peer(name: &str, edge: Option<Edge>) -> Peer {
-        Peer { name: name.into(), fingerprint: "cd".repeat(32), addr: Some("192.0.2.10:7461".parse().unwrap()), edge }
+        Peer {
+            allow_control: false,
+            name: name.into(),
+            fingerprint: "cd".repeat(32),
+            addr: Some("192.0.2.10:7461".parse().unwrap()),
+            edge,
+        }
     }
 
     fn bottom_center_seam() -> SeamRule {

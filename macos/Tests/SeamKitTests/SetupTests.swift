@@ -325,7 +325,7 @@ private func atPairing() async -> (SetupFlow, FakePermissions, FakeBackend) {
     #expect(flow.completion(status: status) == .unpaired)
 }
 
-@MainActor @Test func setupExplainsWhichOtherMachineHasPriority() async {
+@MainActor @Test func setupUsesTheSelectedPeerAlongsideOtherConnections() async {
     let (flow, _, _) = await atPairing()
     let a = PeerInfo(name: "Studio", addr: "192.0.2.1:7461")
     let b = PeerInfo(name: "Laptop", addr: "192.0.2.2:7461")
@@ -333,7 +333,7 @@ private func atPairing() async -> (SetupFlow, FakePermissions, FakeBackend) {
     flow.setPeers(status.peers)
     flow.paired(name: b.name)
     await flow.next(); await flow.next()
-    #expect(flow.completion(status: status) == .otherPrimary(a.name))
+    #expect(flow.completion(status: status) == .checkDisplays)
     status.seams = [
         SeamRuleInfo(monitor: "main", edge: .left, peer: "Incoming"),
         SeamRuleInfo(monitor: "main", edge: .top, peer: b.name)
@@ -341,15 +341,30 @@ private func atPairing() async -> (SetupFlow, FakePermissions, FakeBackend) {
     #expect(flow.completion(status: status) == .offline)
     status.peers = [b, a]
     status.seams.insert(SeamRuleInfo(monitor: "main", edge: .right, peer: a.name), at: 0)
-    #expect(flow.completion(status: status) == .otherPrimary(a.name))
-    // Alias of the same machine. Status reports both names as connected.
+    #expect(flow.completion(status: status) == .offline)
+    // A connected incoming Mac needs no second dial address.
+    status.peers[0].addr = nil
+    status.seams = []
+    status.displays = [MonitorInfo(id: "main", name: "Main", x: 0, y: 0, width: 800, height: 600)]
     status.peers[0].connected = true
     status.peers[1].connected = true
     status.peers[0].edge = "right"
-    #expect(flow.completion(status: status) == .otherPrimary(a.name))
+    #expect(flow.completion(status: status) == .ready)
+    status.peers[0].acceptsInput = false
+    #expect(flow.completion(status: status) == .remoteInputOff)
+    status.peers[0].acceptsInput = true
+    status.seams = [SeamRuleInfo(monitor: "main", edge: .right, peer: a.name)]
+    status.seams[0].active = true
+    #expect(flow.completion(status: status) == .checkDisplays)
+    status.seams[0].end = 0.6
+    #expect(flow.completion(status: status) == .ready)
+    status.seams = []
+    status.peers[1].edge = "right"
+    status.peers.reverse()
+    #expect(flow.completion(status: status) == .checkDisplays)
 }
 
-@MainActor @Test func addingOnlyAnAddressStillNeedsACrossingBeforeTheMacWillConnect() async {
+@MainActor @Test func addingOnlyAnAddressStillNeedsACrossingToSendInput() async {
     let (flow, _, _) = await atPairing()
     flow.paired(name: "Studio", fingerprint: "aa")
     flow.skip()

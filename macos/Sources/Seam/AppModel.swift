@@ -214,6 +214,7 @@ final class AppModel {
 
     var focusDescription: String {
         guard let status else { return "No daemon" }
+        if let peer = status.receivingFrom { return "Controlled by \(peer)" }
         return status.focus.isRemote ? "Keyboard on \(status.focus.peer ?? "remote")" : "Keyboard on this Mac"
     }
 
@@ -265,7 +266,7 @@ final class AppModel {
 
     func forceLocal() { perform("force_local", scope: .input) }
 
-    var connectedPeerName: String? { status?.peers.first(where: \.connected)?.name }
+    var connectedPeerName: String? { status?.peers.first(where: { $0.connected && $0.audioPeer != false })?.name }
 
     /// "Held: call in <App> on <machine>" while a call freezes audio routing.
     var heldNotice: String? {
@@ -315,8 +316,13 @@ final class AppModel {
         perform("peer_remove", ["name": .string(name)], scope: .peers)
     }
 
-    func updatePeer(_ peer: PeerInfo, addr: String?, edge: String?) async throws {
-        try await peerUpdate(peer.updateParams(address: addr, edge: edge))
+    func updatePeer(_ peer: PeerInfo, addr: String?, edge: String?, allowControl: Bool) async throws {
+        var params = peer.updateParams(address: addr, edge: edge)
+        if allowControl != peer.allowControl {
+            params["allow_control"] = .bool(allowControl)
+            params["fingerprint"] = .string(peer.fingerprint)
+        }
+        try await peerUpdate(params)
     }
 
     /// Changes the dial address while preserving any existing edge.
